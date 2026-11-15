@@ -16,6 +16,7 @@
 #include "guidance/pid.h"
 #include "logger.h"
 #include "math/linmath.h"
+#include "persistent_memory.h"
 #include "sensors.h"
 #include "servo.h"
 #include "state_machine.h"
