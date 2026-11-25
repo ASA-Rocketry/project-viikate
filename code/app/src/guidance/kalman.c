@@ -345,11 +345,13 @@ void ekf_predict(kalman_filter_t *s, imu_sample_t sample, FLIGHTSTATE state) {
     }
 
     // 7c. Bias random walk in state space: Q_bias
-    for (int i = 0; i < 3; i++) {
-        s->P[EKF_IDX_GYRO_BIAS + i][EKF_IDX_GYRO_BIAS + i] +=
-            s->gyro_bias_noise_var[i] * dt;
-        s->P[EKF_IDX_ACCEL_BIAS + i][EKF_IDX_ACCEL_BIAS + i] +=
-            s->accel_bias_noise_var[i] * dt;
+    if (!ekf_should_freeze_biases(state)) {
+        for (int i = 0; i < 3; i++) {
+            s->P[EKF_IDX_GYRO_BIAS + i][EKF_IDX_GYRO_BIAS + i] +=
+                s->gyro_bias_noise_var[i] * dt;
+            s->P[EKF_IDX_ACCEL_BIAS + i][EKF_IDX_ACCEL_BIAS + i] +=
+                s->accel_bias_noise_var[i] * dt;
+        }
     }
     ekf_enforce_psd(s);  // Check that P is still positive definite
 }
@@ -370,8 +372,9 @@ void ekf_update_scalar(
         (x_delayed_m != NULL) ? (*x_delayed_m) : ekf_get_state(s, m);
     const float y = z_m - x_pred_m;  // Innovation
     const float S = s->P[m][m] + r_var;  // H = 1
-    if (S
-        <= 1e-12f) {  //Very small S blows up gain -> throws off the estimate if wrong. TODO: Check if the cutoff is reasonable
+    if (
+        S <= 1e-12f
+    ) {  //Very small S blows up gain -> throws off the estimate if wrong. TODO: Check if the cutoff is reasonable
         return;
     }
 
