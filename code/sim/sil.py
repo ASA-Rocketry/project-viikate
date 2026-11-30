@@ -57,6 +57,9 @@ class SimResult:
     end_reason: str = None
     # Design name from the SIMROCKET line (plants with designs), else None.
     rocket: str = None
+    # Settings from the SIMNOISE line (the sigmas as floats, the seed as an
+    # int) if sensor noise was on, else None.
+    sensor_noise: dict = None
 
     def column(self, name):
         return [row[name] for row in self.rows]
@@ -199,12 +202,21 @@ def parse_log(text):
     rows = []
     end_reason = None
     rocket = None
+    sensor_noise = None
     for line in text.splitlines():
         if line.startswith("SIMEND,"):
             end_reason = line.split(",", 1)[1].strip()
             continue
         if line.startswith("SIMROCKET,"):
             rocket = line.split(",")[1]
+            continue
+        if line.startswith("SIMNOISE,"):
+            sensor_noise = {}
+            for item in line.strip().split(",")[1:]:
+                name, _, value = item.partition("=")
+                sensor_noise[name] = (
+                    int(float(value)) if name == "seed" else float(value)
+                )
             continue
         if line.startswith("SIMHDR,"):
             fields = line.split(",")
@@ -219,7 +231,14 @@ def parse_log(text):
     if header is None:
         raise SilError("no SIMHDR line in output, did the sim start?")
     return SimResult(
-        header[0], header[1], header[2], rows, text, end_reason, rocket
+        header[0],
+        header[1],
+        header[2],
+        rows,
+        text,
+        end_reason,
+        rocket,
+        sensor_noise,
     )
 
 
@@ -232,10 +251,18 @@ def rocket_path(rocket):
     return path.resolve()
 
 
-def run(exe, stop_at_s, plant_params=None, servo_signs=None, rocket=None):
+def run(
+    exe,
+    stop_at_s,
+    plant_params=None,
+    servo_signs=None,
+    rocket=None,
+    sensor_noise=None,
+):
     """Run zephyr.exe in simulated time and return the parsed log. rocket
     is a design file path or name (see rocket_path); None flies the plant's
-    built-in design."""
+    built-in design. sensor_noise maps the parameters in src/sim_noise.h to
+    numbers; None or all sigmas 0 feeds the firmware ideal sensor values."""
     cmd = [str(exe), "--no-rt", f"--stop_at={stop_at_s}"]
     if rocket is not None:
         cmd.append(f"--rocket={rocket_path(rocket)}")
@@ -246,6 +273,11 @@ def run(exe, stop_at_s, plant_params=None, servo_signs=None, rocket=None):
         )
     if servo_signs:
         cmd.append("--servo-signs=" + ",".join(f"{s:+d}" for s in servo_signs))
+    if sensor_noise:
+        cmd.append(
+            "--sensor-noise="
+            + ",".join(f"{k}={v}" for k, v in sensor_noise.items())
+        )
     proc = subprocess.run(
         cmd, capture_output=True, text=True, timeout=RUN_TIMEOUT_S
     )

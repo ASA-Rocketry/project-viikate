@@ -9,6 +9,7 @@ if(CONFIG_VIIKATE_SIM)
   zephyr_library_sources(
     src/sim_pwm.c
     src/sim_sensors.c
+    src/sim_noise.c
     src/sim_bridge.c
   )
 

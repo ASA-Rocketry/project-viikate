@@ -6,6 +6,9 @@
  *   servo PWM pulse -> fin command (rad) -> plant step
  *   -> IMU sample + data-ready trigger, barometer reading
  *
+ * The samples are the plant's ideal values unless --sensor-noise turns on
+ * noise (sim_noise.h), which is added just before they reach the devices.
+ *
  * Command line (append to zephyr.exe):
  *   --rocket=FILE                              design file
  *                                              (simulation/rockets/<name>.rocket),
@@ -14,11 +17,20 @@
  *   --servo-signs=s0,s1,s2,s3                  +1/-1 per servo channel,
  *                                              mounting direction into the
  *                                              plant (default all +1)
+ *   --sensor-noise=name=value[,name=value...]  sensor noise parameters
+ *                                              (sim_noise.h): accel_noise_mps2,
+ *                                              gyro_noise_dps, baro_noise_pa,
+ *                                              seed (default all 0, no noise)
  *
  * Log lines on stdout:
  *   SIMHDR,<plant name>,<interface version>,<column names...>
  *   SIMROCKET,<design name>,<design file or built-in>   (plants with designs)
+ *   SIMNOISE,<name=value,...>   all sensor noise parameters, if noise is on
  *   SIM,<values...>       every CONFIG_VIIKATE_SIM_LOG_PERIOD_MS
+ *
+ * The last seven SIM columns (imu_*, baro_pa) are what the firmware was fed
+ * in that step, noise included, in sensor axes. All other columns are truth
+ * or ideal values and never contain noise.
  *
  * The run stops early with:
  *   SIMEND,ground_impact   exit 0: the rocket is more than 1 m below the
@@ -45,6 +57,7 @@
 #include "posix_board_if.h"
 #include "posix_native_task.h"
 #include "sim_internal.h"
+#include "sim_noise.h"
 #include "viikate_plant.h"
 
 #define SIM_PI 3.14159265358979323846
@@ -78,6 +91,7 @@ static const struct servo_info servos[VIIKATE_PLANT_FIN_COUNT] = {
 static char *rocket_arg;
 static char *plant_params_arg;
 static char *servo_signs_arg;
+static char *sensor_noise_arg;
 static double servo_sign[VIIKATE_PLANT_FIN_COUNT] = {1.0, 1.0, 1.0, 1.0};
 
 static viikate_plant_inputs_t plant_in;
@@ -85,6 +99,11 @@ static viikate_plant_outputs_t plant_out;
 static struct k_timer plant_timer;
 static uint32_t step_count;
 static uint32_t steps_per_log;
+
+/* What the firmware was fed in the last step, for the log. */
+static double fed_accel_mps2[3];
+static double fed_gyro_radps[3];
+static double fed_pressure_pa;
 
 static void add_cmdline_options(void) {
     static struct args_struct_t options[] = {
@@ -109,6 +128,13 @@ static void add_cmdline_options(void) {
             .dest = (void *)&servo_signs_arg,
             .descript = "Sign (+1/-1) applied to each servo channel",
         },
+        {
+            .option = "sensor-noise",
+            .name = "name=value,...",
+            .type = 's',
+            .dest = (void *)&sensor_noise_arg,
+            .descript = "Sensor noise parameters",
+        },
         ARG_TABLE_ENDMARKER,
     };
 
@@ -117,7 +143,17 @@ static void add_cmdline_options(void) {
 
 NATIVE_TASK(add_cmdline_options, PRE_BOOT_1, 10);
 
-static void apply_plant_params(char *arg) {
+/*
+ * Apply a name=value[,name=value...] option through set(), which returns 0,
+ * -1 for an unknown name or -2 for a value out of range. owner names whose
+ * parameters these are in the unknown-name message, NULL for none.
+ */
+static void apply_params(
+    char *arg,
+    const char *option,
+    int (*set)(const char *name, double value),
+    const char *owner
+) {
     char *item = arg;
 
     while (item != NULL && *item != '\0') {
@@ -131,32 +167,35 @@ static void apply_plant_params(char *arg) {
         }
         eq = strchr(item, '=');
         if (eq == NULL) {
-            posix_print_error_and_exit(
-                "--plant-params: missing '=' in %s\n",
-                item
-            );
+            posix_print_error_and_exit("%s: missing '=' in %s\n", option, item);
         }
         *eq = '\0';
         value = strtod(eq + 1, &end);
         if (end == eq + 1 || *end != '\0' || !isfinite(value)) {
-            posix_print_error_and_exit(
-                "--plant-params: bad value for %s\n",
-                item
-            );
+            posix_print_error_and_exit("%s: bad value for %s\n", option, item);
         }
-        switch (viikate_plant_set_param(item, value)) {
+        switch (set(item, value)) {
             case 0:
                 break;
             case -2:
                 posix_print_error_and_exit(
-                    "--plant-params: value out of range for %s\n",
+                    "%s: value out of range for %s\n",
+                    option,
                     item
                 );
                 break;
             default:
+                if (owner == NULL) {
+                    posix_print_error_and_exit(
+                        "%s: unknown parameter %s\n",
+                        option,
+                        item
+                    );
+                }
                 posix_print_error_and_exit(
-                    "--plant-params: %s has no parameter %s\n",
-                    viikate_plant_name(),
+                    "%s: %s has no parameter %s\n",
+                    option,
+                    owner,
                     item
                 );
         }
@@ -211,17 +250,21 @@ static void body_to_imu(const double body[3], double imu[3]) {
     imu[2] = body[2];
 }
 
+/* Noise is added in sensor axes; it passes values through when off. */
 static void publish_sensors(void) {
-    double accel[3];
-    double gyro[3];
+    body_to_imu(plant_out.specific_force_body_mps2, fed_accel_mps2);
+    body_to_imu(plant_out.angular_rate_body_radps, fed_gyro_radps);
+    for (int i = 0; i < 3; i++) {
+        fed_accel_mps2[i] =
+            sim_noise_apply(SIM_NOISE_ACCEL_X + i, fed_accel_mps2[i]);
+        fed_gyro_radps[i] =
+            sim_noise_apply(SIM_NOISE_GYRO_X + i, fed_gyro_radps[i]);
+    }
+    fed_pressure_pa =
+        sim_noise_apply(SIM_NOISE_BARO, plant_out.static_pressure_pa);
 
-    body_to_imu(plant_out.specific_force_body_mps2, accel);
-    body_to_imu(plant_out.angular_rate_body_radps, gyro);
-    viikate_sim_baro_set(
-        plant_out.static_pressure_pa / 1000.0,
-        plant_out.air_temperature_c
-    );
-    viikate_sim_imu_publish(accel, gyro);
+    viikate_sim_baro_set(fed_pressure_pa / 1000.0, plant_out.air_temperature_c);
+    viikate_sim_imu_publish(fed_accel_mps2, fed_gyro_radps);
 }
 
 static void log_header(void) {
@@ -231,7 +274,9 @@ static void log_header(void) {
         "fin0_deg,fin1_deg,fin2_deg,fin3_deg,"
         "pitch_deg,yaw_deg,pitch_rate_dps,yaw_rate_dps,"
         "pos_n_m,pos_e_m,pos_d_m,vel_n_mps,vel_e_mps,vel_d_mps,"
-        "q_w,q_x,q_y,q_z,sf_x_mps2,sf_y_mps2,sf_z_mps2,pressure_pa\n",
+        "q_w,q_x,q_y,q_z,sf_x_mps2,sf_y_mps2,sf_z_mps2,pressure_pa,"
+        "imu_ax_mps2,imu_ay_mps2,imu_az_mps2,"
+        "imu_gx_dps,imu_gy_dps,imu_gz_dps,baro_pa\n",
         viikate_plant_name(),
         VIIKATE_PLANT_IF_VERSION
     );
@@ -242,6 +287,17 @@ static void log_header(void) {
             rocket_arg != NULL ? rocket_arg : "built-in"
         );
     }
+    if (sim_noise_enabled()) {
+        printk("SIMNOISE");
+        for (int i = 0; sim_noise_param_name(i) != NULL; i++) {
+            printk(
+                ",%s=%.10g",
+                sim_noise_param_name(i),
+                sim_noise_param_value(i)
+            );
+        }
+        printk("\n");
+    }
 }
 
 static void log_row(void) {
@@ -251,7 +307,8 @@ static void log_row(void) {
     printk(
         "SIM,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
         "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
-        "%.6f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f\n",
+        "%.6f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,"
+        "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
         (unsigned int)lround(t->t_s * 1000.0),
         t->euler_rad[0] * RAD2DEG,
         t->body_rate_radps[0] * RAD2DEG,
@@ -280,7 +337,14 @@ static void log_row(void) {
         sf[0],
         sf[1],
         sf[2],
-        plant_out.static_pressure_pa
+        plant_out.static_pressure_pa,
+        fed_accel_mps2[0],
+        fed_accel_mps2[1],
+        fed_accel_mps2[2],
+        fed_gyro_radps[0] * RAD2DEG,
+        fed_gyro_radps[1] * RAD2DEG,
+        fed_gyro_radps[2] * RAD2DEG,
+        fed_pressure_pa
     );
 }
 
@@ -354,11 +418,25 @@ static int sim_bridge_init(void) {
         posix_exit(1);
     }
     if (plant_params_arg != NULL) {
-        apply_plant_params(plant_params_arg);
+        apply_params(
+            plant_params_arg,
+            "--plant-params",
+            viikate_plant_set_param,
+            viikate_plant_name()
+        );
     }
     if (servo_signs_arg != NULL) {
         apply_servo_signs(servo_signs_arg);
     }
+    if (sensor_noise_arg != NULL) {
+        apply_params(
+            sensor_noise_arg,
+            "--sensor-noise",
+            sim_noise_set_param,
+            NULL
+        );
+    }
+    sim_noise_init();
 
     steps_per_log =
         (uint32_t)lround(CONFIG_VIIKATE_SIM_LOG_PERIOD_MS * 1e-3 / step_s);
