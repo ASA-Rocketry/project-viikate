@@ -147,6 +147,15 @@ def build_design_lib():
     )
 
 
+def build_noise_lib():
+    """Shared library of the sensor noise generator, for tests/test_noise.py."""
+    return _host_cc(
+        [SIM_DIR / "src" / "sim_noise.c"],
+        REPLAY_BUILD_DIR / "libsim_noise.so",
+        ["-shared", "-fPIC"],
+    )
+
+
 def build_replay():
     """plant_replay: the rocket plant adapter and generated code stepped
     without Zephyr. Returns the executable."""
