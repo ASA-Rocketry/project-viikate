@@ -7,9 +7,15 @@ The seeds are fixed, so the statistical checks give the same result on every
 run.
 """
 
+import argparse
+import contextlib
+import csv
+import io
 import math
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 from tests import common
 from tests.common import sil
@@ -171,6 +177,70 @@ class SensorNoiseTest(unittest.TestCase):
             result.rows[-1]["t_ms"] >= 19000
             or result.end_reason == "ground_impact"
         )
+
+
+def run_random(**noise):
+    """A run with seed=random: the result and what sil.run printed on stderr."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        result = sil.run(TOY, 1, sensor_noise=dict(NOISE, seed="random", **noise))
+    return result, err.getvalue()
+
+
+class SeedTest(unittest.TestCase):
+    """sil.py picks the seed when asked to (seed=random) and says which."""
+
+    def test_random_seed_is_reported_and_replays(self):
+        first, err = run_random()
+        seed = first.sensor_noise["seed"]
+        self.assertGreaterEqual(seed, 0)
+        self.assertLess(seed, 2**32)
+        self.assertIn(f"sensor noise seed: {seed}\n", err)
+        again = sil.run(TOY, 1, sensor_noise=dict(NOISE, seed=seed))
+        self.assertEqual(again.rows, first.rows)
+
+    def test_random_seeds_differ(self):
+        first, _ = run_random()
+        second, _ = run_random()
+        self.assertNotEqual(
+            first.sensor_noise["seed"], second.sensor_noise["seed"]
+        )
+
+    def test_random_only_for_seed(self):
+        with self.assertRaises(sil.SilError) as ctx:
+            sil.run(TOY, 1, sensor_noise={"accel_noise_mps2": "random"})
+        # Rejected by sil.py itself, before zephyr.exe is launched.
+        self.assertIn(
+            "sensor noise accel_noise_mps2: expected a number", str(ctx.exception)
+        )
+        with self.assertRaises(argparse.ArgumentTypeError):
+            sil._noise_key_value("accel_noise_mps2=random")
+
+    def test_key_value_parsing(self):
+        self.assertEqual(sil._noise_key_value("seed=random"), ("seed", "random"))
+        self.assertEqual(
+            sil._noise_key_value("baro_noise_pa=1.5"), ("baro_noise_pa", 1.5)
+        )
+        with self.assertRaises(argparse.ArgumentTypeError):
+            sil._noise_key_value("baro_noise_pa")
+
+    def test_cli_passes_the_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out.csv"
+            code = sil.main(
+                [
+                    "run", "--plant", "toy", "--no-build", "--stop-at", "1",
+                    "--sensor-noise", "accel_noise_mps2=0.05",
+                    "--sensor-noise", "seed=3",
+                    "--csv", str(out),
+                ]
+            )
+            self.assertEqual(code, 0)
+            with open(out, newline="") as f:
+                reader = csv.DictReader(f)
+                rows = list(reader)
+                self.assertEqual(reader.fieldnames[-7:], FED)
+        self.assertGreater(len({row["imu_ax_mps2"] for row in rows}), 1)
 
 
 if __name__ == "__main__":

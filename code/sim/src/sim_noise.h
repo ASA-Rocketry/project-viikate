@@ -13,6 +13,32 @@
  * seed and the channel, so changing one sensor's sigma does not change the
  * noise of the others. The same seed always gives the same streams.
  *
+ * Choosing values
+ *
+ * A sigma is the standard deviation of one sample. The sim publishes IMU
+ * samples at 1 kHz, so white noise covers a 500 Hz band and a datasheet
+ * noise density converts as
+ *
+ *   sigma = density * sqrt(500 Hz)
+ *
+ * Examples from the datasheets of the sensors the firmware uses. They are
+ * the sensor's own noise on a still bench; vibration in flight is not
+ * included.
+ *
+ *   ISM330DHCX (ST DS13012 Rev 7, Table 2 "Mechanical characteristics",
+ *   high-performance mode, any ODR and full scale):
+ *     accelerometer  60 ug/sqrt(Hz) typ, 100 max
+ *                    -> accel_noise_mps2 = 0.013 typ, 0.022 max
+ *     gyro           5 mdps/sqrt(Hz) typ, 8 max
+ *                    -> gyro_noise_dps = 0.11 typ, 0.18 max
+ *
+ *   BME280 (Bosch BST-BME280-DS001-24 rev 1.24, Table 12 "Noise and current
+ *   for pressure", typical RMS noise of one reading, IIR filter off):
+ *     1.3 Pa at x16 pressure oversampling, 3.3 Pa at x1
+ *                    -> baro_noise_pa = 1.3 to 3.3
+ *   With the sensor's IIR filter on, the real noise is smaller (down to
+ *   0.2 Pa) but no longer white, which this model does not reproduce.
+ *
  * No Zephyr dependencies: also built for the host by sil.build_noise_lib()
  * for code/sim/tests/test_noise.py.
  */

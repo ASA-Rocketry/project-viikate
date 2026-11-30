@@ -11,10 +11,16 @@ other hosts).
     python3 code/sim/sil.py run --rocket viikate_v1 --stop-at 20
     python3 code/sim/sil.py run --plant toy --stop-at 6 \
         --plant-param kick_roll_rate_radps=2
+    python3 code/sim/sil.py run --stop-at 20 \
+        --sensor-noise accel_noise_mps2=0.05 --sensor-noise seed=random
     python3 code/sim/sil.py test
 
 The default plant is the rocket generated from Simulink
 (simulation/plant_codegen); --plant toy selects the one-axis roll plant.
+
+The firmware reads ideal sensor values unless --sensor-noise sets a noise
+level (parameters and how to choose them: src/sim_noise.h). A noisy run
+repeats exactly for the same seed; seed=random picks one and prints it.
 
 Each plant gets its own build directory, build/sil-<plant>.
 """
@@ -23,6 +29,7 @@ import argparse
 import csv
 import math
 import os
+import secrets
 import subprocess
 import sys
 import unittest
@@ -251,6 +258,23 @@ def rocket_path(rocket):
     return path.resolve()
 
 
+def _resolve_sensor_noise(sensor_noise):
+    """The sensor noise settings as numbers: a seed of "random" becomes a
+    seed from the operating system, reported on stderr so the run can be
+    repeated."""
+    resolved = {}
+    for name, value in sensor_noise.items():
+        if name == "seed" and value == "random":
+            value = secrets.randbelow(2**32)
+            print(f"sensor noise seed: {value}", file=sys.stderr)
+        elif isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise SilError(
+                f"sensor noise {name}: expected a number, got {value!r}"
+            )
+        resolved[name] = value
+    return resolved
+
+
 def run(
     exe,
     stop_at_s,
@@ -262,7 +286,8 @@ def run(
     """Run zephyr.exe in simulated time and return the parsed log. rocket
     is a design file path or name (see rocket_path); None flies the plant's
     built-in design. sensor_noise maps the parameters in src/sim_noise.h to
-    numbers; None or all sigmas 0 feeds the firmware ideal sensor values."""
+    numbers; None or all sigmas 0 feeds the firmware ideal sensor values.
+    A seed of "random" is chosen here and printed on stderr."""
     cmd = [str(exe), "--no-rt", f"--stop_at={stop_at_s}"]
     if rocket is not None:
         cmd.append(f"--rocket={rocket_path(rocket)}")
@@ -276,7 +301,10 @@ def run(
     if sensor_noise:
         cmd.append(
             "--sensor-noise="
-            + ",".join(f"{k}={v}" for k, v in sensor_noise.items())
+            + ",".join(
+                f"{k}={v}"
+                for k, v in _resolve_sensor_noise(sensor_noise).items()
+            )
         )
     proc = subprocess.run(
         cmd, capture_output=True, text=True, timeout=RUN_TIMEOUT_S
@@ -294,6 +322,18 @@ def _key_value(text):
     if not sep:
         raise argparse.ArgumentTypeError(f"expected name=value, got {text!r}")
     return name, float(value)
+
+
+def _noise_key_value(text):
+    """name=value for --sensor-noise; seed may also be the word random."""
+    name, sep, value = text.partition("=")
+    if sep and value == "random":
+        if name != "seed":
+            raise argparse.ArgumentTypeError(
+                f"only seed can be random, got {text!r}"
+            )
+        return name, value
+    return _key_value(text)
 
 
 def _signs(text):
@@ -326,6 +366,15 @@ def main(argv=None):
         "(rocket plant only; default: the built-in viikate_v1)",
     )
     p_run.add_argument("--servo-signs", type=_signs)
+    p_run.add_argument(
+        "--sensor-noise",
+        type=_noise_key_value,
+        action="append",
+        default=[],
+        help="sensor noise, off by default: accel_noise_mps2, gyro_noise_dps "
+        "or baro_noise_pa (standard deviation per sample), or seed "
+        "(a whole number, or random to pick one and print it)",
+    )
     p_run.add_argument("--csv", type=Path, help="write the SIM rows here")
     p_run.add_argument("--no-build", action="store_true")
 
@@ -349,6 +398,7 @@ def main(argv=None):
             dict(args.plant_param),
             args.servo_signs,
             args.rocket,
+            dict(args.sensor_noise) or None,
         )
         if args.csv:
             result.write_csv(args.csv)
