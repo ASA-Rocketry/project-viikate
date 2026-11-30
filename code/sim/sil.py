@@ -405,7 +405,8 @@ def main(argv=None):
         else:
             print(",".join(result.columns))
             for row in result.rows:
-                print(",".join(f"{row[c]:g}" for c in result.columns))
+                # 10 significant digits: every digit the log carries.
+                print(",".join(f"{row[c]:.10g}" for c in result.columns))
         return 0
 
     sys.path.insert(0, str(SIM_DIR / "tools"))

@@ -120,6 +120,17 @@ class SensorNoiseTest(unittest.TestCase):
         self.assertEqual(without_fed(noisy), without_fed(clean))
         self.assertNotEqual(noisy, clean)
 
+    def test_noise_reaches_the_firmware(self):
+        """The fed columns are not only a log entry: the firmware's servo
+        commands change when its sensors are noisy."""
+        cmds = ["cmd0_deg", "cmd1_deg", "cmd2_deg", "cmd3_deg"]
+        clean = sil.run(TOY, 3)
+        noisy = sil.run(TOY, 3, sensor_noise=NOISE)
+        self.assertNotEqual(
+            [[row[c] for c in cmds] for row in noisy.rows],
+            [[row[c] for c in cmds] for row in clean.rows],
+        )
+
     def test_same_seed_same_rows(self):
         first = sil.run(TOY, 2, sensor_noise=NOISE)
         second = sil.run(TOY, 2, sensor_noise=NOISE)
@@ -241,6 +252,23 @@ class SeedTest(unittest.TestCase):
                 rows = list(reader)
                 self.assertEqual(reader.fieldnames[-7:], FED)
         self.assertGreater(len({row["imu_ax_mps2"] for row in rows}), 1)
+
+    def test_cli_stdout_keeps_the_logged_precision(self):
+        """Without --csv the rows go to stdout; noise of a fraction of a
+        pascal on a 101325 Pa reading must still be visible there."""
+        noise = {"accel_noise_mps2": 0.05, "baro_noise_pa": 0.3, "seed": 3}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = sil.main(
+                ["run", "--plant", "toy", "--no-build", "--stop-at", "1"]
+                + [f"--sensor-noise={k}={v}" for k, v in noise.items()]
+            )
+        self.assertEqual(code, 0)
+        printed = [
+            {k: float(v) for k, v in row.items()}
+            for row in csv.DictReader(io.StringIO(out.getvalue()))
+        ]
+        self.assertEqual(printed, sil.run(TOY, 1, sensor_noise=noise).rows)
 
 
 if __name__ == "__main__":
