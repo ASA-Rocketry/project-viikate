@@ -71,11 +71,11 @@ ekf_find_history_pv(const kalman_filter_t *s, uint64_t obs_timestamp_ns) {
     return s->history[best_idx].pv;
 }
 
-//TODO: Check the logic
+// Freeze IMU biases during unmodeled flight stages as real bias drift is minimal
 static inline bool ekf_should_freeze_biases(FLIGHTSTATE state) {
     return (
         state == Recovery || state == Landing || state == Fault
-        || state == Abort
+        || state == Abort || state == Launch
     );
 }
 
@@ -374,7 +374,7 @@ void ekf_update_scalar(
     const float S = s->P[m][m] + r_var;  // H = 1
     if (
         S <= 1e-12f
-    ) {  //Very small S blows up gain -> throws off the estimate if wrong. TODO: Check if the cutoff is reasonable
+    ) {  //Very small S blows up gain -> throws off the estimate if wrong
         return;
     }
 
@@ -416,13 +416,15 @@ void ekf_update_baro(
     float altitude_agl_m,
     FLIGHTSTATE state
 ) {
-    //TODO: Check if a higher variance is needed for launch
     float r_var = s->baro_noise_var;  // 1.50f m^2 in Coast/Recovery
     if (state == Boot || state == Safe || state == Pad || state == Abort) {
-        r_var = EKF_BARO_VAR_PAD;  // 0.04f m^2 on stationary launchpad
+        r_var = EKF_BARO_VAR_PAD;  // 0.0289f m^2 on stationary launchpad
+    }
+    if (state == Launch) {
+        r_var = EKF_BARO_VAR_BOOST;  // 50x during launch
     }
 
-    const bool freeze_biases =  //TODO: Check bias freezing logic
+    const bool freeze_biases =
         (state == Recovery || state == Landing || state == Fault
          || state == Abort);
 
@@ -594,7 +596,7 @@ void ekf_update_mag(
     ekf_enforce_psd(s);
 }
 
-bool ekf_enforce_psd(kalman_filter_t *s) {
+bool ekf_enforce_psd(kalman_filter_t *s) {  //TODO: Optimize for final version
     // 1. Enforce exact symmetry
     for (int i = 0; i < EKF_STATE_DIM; i++) {
         for (int j = i + 1; j < EKF_STATE_DIM; j++) {

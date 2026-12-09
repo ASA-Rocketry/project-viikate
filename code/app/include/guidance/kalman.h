@@ -28,7 +28,8 @@
 
 #define EKF_BARO_VAR_PAD 0.0289f  // BME280 on pad: (datasheet RMS = 0.17 m)
 #define EKF_BARO_VAR_FLIGHT 1.50f  // in flight: includes A_rel (±1.0 m) & TCO_P
-//TODO: Check if this is reasonable
+//TODO: Check and tune this based on drone flights.
+//subsonic flights may need way lower value (little to no inflation)
 #define EKF_BARO_VAR_BOOST 75.0f  // 50x flight variance during Boost wake
 
 typedef struct {
