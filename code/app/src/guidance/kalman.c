@@ -372,9 +372,8 @@ void ekf_update_scalar(
         (x_delayed_m != NULL) ? (*x_delayed_m) : ekf_get_state(s, m);
     const float y = z_m - x_pred_m;  // Innovation
     const float S = s->P[m][m] + r_var;  // H = 1
-    if (
-        S <= 1e-12f
-    ) {  //Very small S blows up gain -> throws off the estimate if wrong
+    if (S
+        <= 1e-12f) {  //Very small S blows up gain -> throws off the estimate if wrong
         return;
     }
 
@@ -489,7 +488,7 @@ void ekf_update_mag(
         + mag_body_meas[1] * mag_body_meas[1]
         + mag_body_meas[2] * mag_body_meas[2]
     );
-    if (mag_norm < 1e-6f) {
+    if (!isfinite(mag_norm) || mag_norm < 1e-6f) {
         return;
     }
     const float z_mag[3] = {
@@ -503,35 +502,34 @@ void ekf_update_mag(
         + mag_world_ref[1] * mag_world_ref[1]
         + mag_world_ref[2] * mag_world_ref[2]
     );
-    if (ref_norm < 1e-6f) {
+    if (!isfinite(ref_norm) || ref_norm < 1e-6f) {
         return;
     }
     const float mwx = mag_world_ref[0] / ref_norm;
     const float mwy = mag_world_ref[1] / ref_norm;
     const float mwz = mag_world_ref[2] / ref_norm;
 
-    const float qx = s->orientation[0];
-    const float qy = s->orientation[1];
-    const float qz = s->orientation[2];
-    const float qw = s->orientation[3];
-
-    const float v0 = qx * mwx + qy * mwy + qz * mwz;
-    const float v1 = qw * mwx + qz * mwy - qy * mwz;
-    const float v2 = -qz * mwx + qw * mwy + qx * mwz;
-    const float v3 = qy * mwx - qx * mwy + qw * mwz;
-
-    const float J_mag_q[3][4] = {
-        //TODO: Check if needs to be re-evalued inside loop
-        {2.0f * v0, -2.0f * v3, 2.0f * v2, 2.0f * v1},
-        {2.0f * v3, 2.0f * v0, -2.0f * v1, 2.0f * v2},
-        {-2.0f * v2, 2.0f * v1, 2.0f * v0, 2.0f * v3}
-    };
-
     const float r_var =
         (s->mag_noise_var > 0.0f) ? s->mag_noise_var : EKF_MAG_VAR_DEFAULT;
     const bool freeze_biases = ekf_should_freeze_biases(state);
 
     for (int r = 0; r < 3; r++) {
+        const float qx = s->orientation[0];
+        const float qy = s->orientation[1];
+        const float qz = s->orientation[2];
+        const float qw = s->orientation[3];
+
+        const float v0 = qx * mwx + qy * mwy + qz * mwz;
+        const float v1 = qw * mwx + qz * mwy - qy * mwz;
+        const float v2 = -qz * mwx + qw * mwy + qx * mwz;
+        const float v3 = qy * mwx - qx * mwy + qw * mwz;
+
+        const float J_mag_q[3][4] = {
+            {2.0f * v0, -2.0f * v3, 2.0f * v2, 2.0f * v1},
+            {2.0f * v3, 2.0f * v0, -2.0f * v1, 2.0f * v2},
+            {-2.0f * v2, 2.0f * v1, 2.0f * v0, 2.0f * v3}
+        };
+
         const float R[3][3] = {
             {1.0f - 2.0f * (qy * qy + qz * qz),
              2.0f * (qx * qy - qw * qz),
@@ -562,7 +560,7 @@ void ekf_update_mag(
         for (int a = 0; a < 4; a++) {
             S_r += J_mag_q[r][a] * hP[EKF_IDX_QUAT + a];
         }
-        if (S_r <= 1e-12f) {
+        if (!isfinite(S_r) || S_r <= 1e-12f) {
             continue;
         }
 
