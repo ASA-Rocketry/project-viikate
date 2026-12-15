@@ -10,9 +10,13 @@
 
 #define GYRO_BIAS_MAX 1.0f  // rad/s
 #define ACCELERATION_BIAS_MAX 0.5f  // m/s^2
+#define MAX_SPEED_LIMIT \
+    300.0f  // m/s (Above this the speed is considered too high)
 #define LAUNCH_ACCEL_THRESHOLD \
-    16.0f  // m/s^2 (Absolute value including gravity)
+    10.0f  // m/s^2 (Absolute value excluding gravity)
 #define LAUNCH_ALT_THRESHOLD 25.0f  // meters (Above launch pad)
+#define LAUNCH_CONFIRM_TIME \
+    0.5f  // seconds (How long launch conditions must apply)
 #define GUIDANCE_ALT_START 30.0f  // meters (Above launch pad)
 #define RECOVERY_DEPLOYMENT_TIME \
     20.0f  // s (When recovery is forced after launch. Should be apogee + some margin)
@@ -36,9 +40,10 @@ static_assert(
     ACCELERATION_BIAS_MAX > 0.0f,
     "Acceleration bias max must be positive!"
 );
+static_assert(MAX_SPEED_LIMIT > 0.0f, "Max speed must be positive!");
 static_assert(
     LAUNCH_ACCEL_THRESHOLD > GRAVITY_NOMINAL,
-    "Launch acceleration threshold must exceed nominal gravity to be detectable!"
+    "Launch acceleration threshold must exceed 1G!"
 );
 static_assert(
     LAUNCH_ALT_THRESHOLD < GUIDANCE_ALT_START,
@@ -84,7 +89,7 @@ static bool boot_handled = false;
 // Each check checks if it is possible to move to the state.
 // Ex. pad_check passed -> can move to pad state.
 
-static bool safe_check(const kalman_filter_t *k, const imu_sample_t *is) {
+static bool safe_check(const imu_sample_t *is) {
     return fabsf(norm3(is->acceleration) - GRAVITY_NOMINAL)
         < LAUNCH_ACCEL_THRESHOLD
         && !rbf_is_removed()
@@ -94,10 +99,10 @@ static bool safe_check(const kalman_filter_t *k, const imu_sample_t *is) {
 
 static bool pad_check(const kalman_filter_t *k, bool controls_checked) {
     if (!rbf_is_removed()) {
-        machine.checklist_time = 0.0f;
+        machine.checklist_time = 0;
         return false;
     }
-    if (machine.checklist_time == 0.0f) {
+    if (machine.checklist_time == 0) {
         machine.checklist_time = k_ticks_to_ns_floor64(k_uptime_ticks());
     }
     if (!(norm3(k->accelerometer_bias) <= ACCELERATION_BIAS_MAX)
@@ -105,7 +110,7 @@ static bool pad_check(const kalman_filter_t *k, bool controls_checked) {
         printk("IMU BIAS TOO HIGH");
         return false;
     }
-    if (k->gravity < GRAVITY_NOMINAL - 0.5) {
+    if (fabsf(k->gravity - GRAVITY_NOMINAL) > 0.5f) {
         printk("GRAVITY ESTIMATE WRONG");
         return false;
     }
@@ -131,10 +136,24 @@ static bool pad_check(const kalman_filter_t *k, bool controls_checked) {
 }
 
 static bool launch_check(const kalman_filter_t *k, const imu_sample_t *is) {
+    const int64_t now_ns = k_ticks_to_ns_floor64(k_uptime_ticks());
+    static int64_t start_time = 0;
+
+    if ((k->position[2] > machine.pad_altitude + LAUNCH_ALT_THRESHOLD)
+        || fabsf(norm3(is->acceleration) - GRAVITY_NOMINAL)
+            > LAUNCH_ACCEL_THRESHOLD) {
+        if (!machine.launch_timer_running) {
+            machine.launch_timer_running = true;
+            start_time = now_ns;
+        }
+    } else {
+        machine.launch_timer_running = false;
+        return false;
+    }
+
     return (
-        (k->position[2] > machine.pad_altitude + LAUNCH_ALT_THRESHOLD)
-        || norm3(is->acceleration) > LAUNCH_ACCEL_THRESHOLD
-    );
+        (now_ns - start_time) * 1e-9f >= LAUNCH_CONFIRM_TIME
+    );  // Avoids unintended activation from bumps.
 }
 
 static bool guidance_check(const kalman_filter_t *k) {
@@ -173,7 +192,8 @@ static bool fault_check(const kalman_filter_t *k, const imu_sample_t *is) {
     }
 
     // Speed reasonable:
-    if (machine.current_state >= Launch && norm3(k->velocity) > 300.0f) {
+    if (machine.current_state >= Launch
+        && norm3(k->velocity) > MAX_SPEED_LIMIT) {
         return true;
     }
 
@@ -182,11 +202,11 @@ static bool fault_check(const kalman_filter_t *k, const imu_sample_t *is) {
 
 static bool recovery_check(const kalman_filter_t *k) {
     const int64_t now_ns = k_ticks_to_ns_floor64(k_uptime_ticks());
-    static int64_t start_time = 0.0f;
+    static int64_t start_time = 0;
     static bool timing_active = false;
 
     if ((k->position[2] > (machine.pad_altitude + LAUNCH_ALT_THRESHOLD)
-         && k->velocity[2] < 0.0f && rbf_is_removed())) {
+         && k->velocity[2] < 0.0f)) {
         if (!timing_active) {
             timing_active = true;
             start_time = now_ns;
@@ -200,11 +220,9 @@ static bool recovery_check(const kalman_filter_t *k) {
     );  // Recovery activates when conditions apply for 1 second
 }
 
-static bool landing_check(const kalman_filter_t *k, const imu_sample_t *is) {
+static bool landing_check(const kalman_filter_t *k) {
     const int64_t now_ns = k_ticks_to_ns_floor64(k_uptime_ticks());
     const float altitude = k->position[2];
-    int64_t stable_time = 0;
-
     const bool moved = fabsf(altitude - machine.landing_reference_altitude)
             > LANDING_ALTITUDE_TOLERANCE
         || norm3(k->velocity) > LANDING_SPEED_TOLERANCE;
@@ -214,12 +232,13 @@ static bool landing_check(const kalman_filter_t *k, const imu_sample_t *is) {
         machine.landing_stable_since = now_ns;
         return false;
     }
-    stable_time = now_ns - machine.landing_stable_since;
     // Confirm landing only after altitude has remained stable and total speed is sufficiently low
-    return (
-        stable_time >= LANDING_STABLE_TIME
-        && norm3(k->velocity) < LANDING_SPEED_TOLERANCE
-    );
+    else if ((now_ns - machine.landing_stable_since) * 1e-9f
+                 >= LANDING_STABLE_TIME
+             && norm3(k->velocity) < LANDING_SPEED_TOLERANCE) {
+        return true;
+    }
+    return false;
 }
 
 static void entry_action(
@@ -234,8 +253,9 @@ static void entry_action(
             machine.pad_altitude = (float)k->position[2];
             break;
         case Launch:
-            if (machine.liftoff_time == 0.0) {
-                machine.liftoff_time = now_ns;
+            if (machine.liftoff_time == 0) {
+                machine.liftoff_time = now_ns
+                    - (int64_t)(LAUNCH_CONFIRM_TIME);  // Subtract launch check confirmation time
             }
             break;
         case Guidance:
@@ -252,8 +272,8 @@ static void entry_action(
             break;
     }
 
-    // Flight critical information to persistent memory
-    if (machine.liftoff_time != 0.0) {
+    // Flight critical information to persistent memory TODO: Update more often. Now this is updated only at each state transition which can be too rarely.
+    if (machine.liftoff_time != 0) {
         flight_record r = {
             .state = entered_state,
             .pad_altitude = machine.pad_altitude,
@@ -263,14 +283,13 @@ static void entry_action(
     }
 }
 
-FLIGHTSTATE
-state_machine_update(
+FLIGHTSTATE state_machine_update(
     const kalman_filter_t *k,
     const imu_sample_t *is,
     bool controls_checked
 ) {
     const int64_t now_ns = k_ticks_to_ns_floor64(k_uptime_ticks());
-    const float time_flight = machine.liftoff_time == 0
+    const float flight_time = machine.liftoff_time == 0
         ? 0.0f
         : (float)(now_ns - machine.liftoff_time) * 1e-9f;
 
@@ -283,26 +302,32 @@ state_machine_update(
                 if (persist_read(PERSIST_ID_STATE, &r, sizeof(r))) {
                     if (!rbf_is_removed()) {  // Normal boot
                         r.state = Boot;
-                        persist_write(PERSIST_ID_STATE, &r, sizeof(r));
-                    } else if (r.state != Landing
+                        persist_write(
+                            PERSIST_ID_STATE,
+                            &r,
+                            sizeof(r)
+                        );  // Write here because there is no boot entry action
+                    } else if (r.state != Boot && r.state != Abort
                                && r.state
-                                   != Boot) {  // Inflight boot. Previous state is returned and fault activated.
+                                   != Landing) {  // Inflight boot. Previous state is returned and fault activated.
                         int64_t liftoff = now_ns - (r.flight_time_s * 1e9f);
-                        machine.liftoff_time = (liftoff == 0.0) ? 1.0 : liftoff;
+                        machine.liftoff_time = (liftoff == 0) ? 1 : liftoff;
                         machine.pad_altitude = r.pad_altitude;
+                        machine.previous_state = r.state;
                         machine.current_state = Fault;
+                        temp_state = r.state;
                         break;
                     }
                 }
             }
-            if (safe_check(k, is)) {
+            if (safe_check(is)) {
                 machine.current_state = Safe;
             }
             break;
         case Safe:
             if (pad_check(k, controls_checked)) {
                 machine.current_state = Pad;
-            } else if (machine.checklist_time != 0.0
+            } else if (machine.checklist_time != 0
                        && (now_ns - machine.checklist_time) * 1e-9f
                            >= CHECKLIST_TIMEOUT) {
                 machine.current_state = Abort;
@@ -312,6 +337,8 @@ state_machine_update(
             if (launch_check(k, is)) {
                 machine.current_state = Launch;
             } else if (!rbf_is_removed()) {
+                machine.launch_timer_running =
+                    false;  // On next launch check the timing condition starts from 0.
                 machine.current_state = Safe;
             }
             break;
@@ -326,17 +353,18 @@ state_machine_update(
             }
             break;
         case Recovery:
-            if (landing_check(k, is)) {
+            if (landing_check(k)) {
                 machine.current_state = Landing;
             }
             break;
         case Landing:
             break;
         case Fault:  // Vehicle is made safe. Never return to guidance in flight when a fault is detected!
-            if (time_flight == 0.0f
-                && norm3(is->acceleration) < LAUNCH_ACCEL_THRESHOLD) {
+            if (flight_time == 0.0f
+                && fabsf(norm3(is->acceleration) - GRAVITY_NOMINAL)
+                    < LAUNCH_ACCEL_THRESHOLD) {
                 machine.current_state = Abort;
-            } else if (time_flight != 0.0f && recovery_check(k)) {
+            } else if (flight_time != 0.0f && recovery_check(k)) {
                 machine.current_state = Recovery;
             }  // Only activate recovery when speed allows
             break;
@@ -351,17 +379,11 @@ state_machine_update(
     if (machine.current_state == Launch || machine.current_state == Guidance
         || machine.current_state == Recovery
         || machine.current_state == Fault) {
-        if (time_flight >= RECOVERY_DEPLOYMENT_TIME
-            && time_flight < MAX_FLIGHT_TIME) {
-            machine.current_state = Recovery;
-        } else if (time_flight >= MAX_FLIGHT_TIME) {
+        if (flight_time >= MAX_FLIGHT_TIME) {
             machine.current_state = Landing;
+        } else if (flight_time >= RECOVERY_DEPLOYMENT_TIME) {
+            machine.current_state = Recovery;
         }
-    }
-
-    if (machine.current_state != temp_state) {
-        machine.previous_state = temp_state;
-        entry_action(machine.current_state, k, now_ns);
     }
 
     if (machine.current_state != Fault && machine.current_state != Abort
@@ -370,21 +392,26 @@ state_machine_update(
         && machine.current_state
             != Landing) {  // Safe and terminal states never go to fault.
         if (fault_check(k, is)) {
-            if (machine.fault_activation_time == 0.0f) {
+            if (machine.fault_activation_time == 0) {
                 machine.fault_activation_time = now_ns;
-            } else if ((now_ns - machine.fault_activation_time)
-                       >= (int64_t)(FAULT_CONFIRMATION_TIME * 1e9f)) {
+            } else if ((now_ns - machine.fault_activation_time) * 1e-9f
+                       >= FAULT_CONFIRMATION_TIME) {
                 machine.previous_state = machine.current_state;
                 machine.current_state = Fault;
-                entry_action(machine.current_state, k, now_ns);
             }
         } else {
             machine.fault_activation_time =
-                0.0f;  // Fault disappeared. Reset time.
+                0;  // Fault disappeared. Reset time.
         }
     } else {
         machine.fault_activation_time =
-            0.0f;  // No fault checking necessary in current state. Reset time.
+            0;  // No fault checking necessary in current state. Reset time.
     }
+
+    if (machine.current_state != temp_state) {
+        machine.previous_state = temp_state;
+        entry_action(machine.current_state, k, now_ns);
+    }
+
     return machine.current_state;
 }
