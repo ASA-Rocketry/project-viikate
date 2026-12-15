@@ -32,8 +32,10 @@
     5.0f  // s (How long altitude should stay within tolerance for landing to be detected)
 #define LANDING_SPEED_TOLERANCE \
     0.5f  // m/s (How much speed can fluctuate in landing state)
-#define BATTERY_VOLTAGE_MIN 4.5f  // v TODO: NOT IN USE
+#define BATTERY_VOLTAGE_MIN 4.5f  // v
 #define GRAVITY_NOMINAL 9.81f  // m/s^2
+#define MAX_VEHICLE_TILT \
+    45  // Degrees (How much the vehicle is allowed to tilt at the launch pad from its vertical position)
 
 static_assert(GYRO_BIAS_MAX > 0.0f, "Gyro bias max must be positive!");
 static_assert(
@@ -80,6 +82,27 @@ static float norm4(const float v[4]) {
     return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3]);
 }
 
+static bool pad_orientation_check(const kalman_filter_t *k) {
+    const float q_norm = norm4(k->orientation);
+
+    if (!isfinite(q_norm) || q_norm < 0.95f || q_norm > 1.05f) {
+        return false;
+    }
+
+    quat normalized;
+    for (int i = 0; i < 4; ++i) {
+        normalized[i] = k->orientation[i] / q_norm;
+    }
+
+    const vec3 local_orientation = {0.0f, 0.0f, 1.0f};
+    vec3 world_orientation;
+    quat_mul_vec3(world_orientation, normalized, local_orientation);
+
+    return isfinite(world_orientation[2])
+        && world_orientation[2]
+        >= cosf(MAX_VEHICLE_TILT * 0.01745329f);  // Deg -> Rad conversion
+}
+
 static state_machine machine = {
     .current_state = Boot,
     .previous_state = Boot,
@@ -106,24 +129,24 @@ static bool pad_check(const kalman_filter_t *k, bool controls_checked) {
         machine.checklist_time = k_ticks_to_ns_floor64(k_uptime_ticks());
     }
     if (!(norm3(k->accelerometer_bias) <= ACCELERATION_BIAS_MAX)
-        || !(norm3(k->gyroscope_bias) <= GYRO_BIAS_MAX)) {
+        || !(norm3(k->gyroscope_bias) <= GYRO_BIAS_MAX)) {  // Bias check
         printk("IMU BIAS TOO HIGH");
         return false;
     }
-    if (fabsf(k->gravity - GRAVITY_NOMINAL) > 0.5f) {
+    if (fabsf(k->gravity - GRAVITY_NOMINAL) > 0.5f) {  // Gravity check
         printk("GRAVITY ESTIMATE WRONG");
         return false;
     }
-    if (0) {  // TODO: Orientation check
+    if (!pad_orientation_check(k)) {  // Orientation check
         printk("ORIENTATION FAIL");
         return false;
     }
-    if (battery_read_voltage() < BATTERY_VOLTAGE_MIN) {
+    if (battery_read_voltage() < BATTERY_VOLTAGE_MIN) {  // Battery check
         printk("BATTERY FAIL");
         return false;
     }
 
-    if (0) {  // TODO: sd card inserted
+    if (0) {  // TODO: Sd card check
         printk("SD CARD FAIL");
         return false;
     }
@@ -187,7 +210,7 @@ static bool fault_check(const kalman_filter_t *k, const imu_sample_t *is) {
         && (k->last_measurement_timestamp_ns != 0
             && (k_ticks_to_ns_floor64(k_uptime_ticks())
                 - k->last_measurement_timestamp_ns)
-                > 100000000ULL)) {  // Must measure atleast every 100 ms
+                > 100000000ULL)) {  // Must measure atleast every 100 ms. TODO: Replace with watchdog?
         return true;
     }
 
@@ -255,7 +278,7 @@ static void entry_action(
         case Launch:
             if (machine.liftoff_time == 0) {
                 machine.liftoff_time = now_ns
-                    - (int64_t)(LAUNCH_CONFIRM_TIME);  // Subtract launch check confirmation time
+                    - (int64_t)(LAUNCH_CONFIRM_TIME);  // Subtract launch check confirmation time TODO: THIS IS NOT CORRECT SINCE LAUNCH_CONFIRM TIME IS NOT IN NANOSECONDS
             }
             break;
         case Guidance:
