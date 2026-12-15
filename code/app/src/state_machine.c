@@ -118,7 +118,7 @@ static bool pad_check(const kalman_filter_t *k, bool controls_checked) {
         printk("ORIENTATION FAIL");
         return false;
     }
-    if (0) {  // TODO: battery measurement at the launchpad
+    if (battery_read_voltage() < BATTERY_VOLTAGE_MIN) {
         printk("BATTERY FAIL");
         return false;
     }

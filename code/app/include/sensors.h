@@ -27,3 +27,6 @@ int barometer_init(const struct device *barometer);
 
 int rbf_init(void);
 bool rbf_is_removed(void);
+
+int battery_init(void);
+float battery_read_voltage(void);

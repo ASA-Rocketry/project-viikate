@@ -37,6 +37,8 @@
 		stream0 = &imu;
 		stream1 = &barometer;
         rbf = &rbf_sw;
+        battery = &battery_voltage;
+
 	};
 
     gpio_keys {
@@ -190,6 +192,42 @@
 	pinctrl-names = "default";
 	nxp,prescaler = <64>;
     nxp,reload = "immediate";
+};
+
+
+/* Battery voltage sensing: Teensy pin 41(A17) = GPIO_AD_B1_05 = ADC1 channel 10 */
+ / {
+    battery_voltage: zephyr,user {
+        io-channels = <&adc1 10>;
+    };
+};
+
+&adc1 {
+    status = "okay";
+    pinctrl-0 = <&pinmux_adc1>;
+    pinctrl-names = "default";
+    #address-cells = <1>;
+    #size-cells = <0>; 
+
+    channel@a {
+        reg = <10>;
+        zephyr,gain = "ADC_GAIN_1";
+        zephyr,reference = "ADC_REF_INTERNAL";
+        zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+        zephyr,resolution = <12>;
+    };
+};
+
+&pinctrl {
+    pinmux_adc1: pinmux_adc1 {
+        group0 {
+            pinmux = <&iomuxc_gpio_ad_b1_05_adc1_in10>;
+            bias-disable;
+            drive-strength = "r0-6";
+            slew-rate = "slow";
+            nxp,speed = "100-mhz";
+        };
+    };
 };
 
 

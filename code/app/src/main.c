@@ -23,6 +23,8 @@
 
 #define IMU_NODE DT_NODELABEL(imu)
 #define BAROMETER_NODE DT_NODELABEL(barometer)
+#define BATTERY_NODE DT_NODELABEL(battery_voltage)
+
 #define STEP PWM_USEC(10)
 #define TASK_BAROMETER_READ_STACK_SIZE 4096
 #define TASK_BAROMETER_READ_PRIORITY 1
@@ -149,11 +151,12 @@ int main(void) {
     // Boot marker: CRIT, so it also lands in crit.txt. code/scripts/read_crit.py
     // looks for it to confirm the board booted.
     log_crit("(half life scientist) everything.. seems to be in order");
-    rbf_init();
     barometer_init(barometer);
     log_info("barometer...", device_is_ready(barometer) ? "ok" : "failed");
     imu_init(imu);
     log_info("imu...", device_is_ready(imu) ? "ok" : "failed");
+    rbf_init();
+    battery_init();
 
     imu_sample_t imu_sample;
     barometer_sample_t baro_sample;
@@ -326,6 +329,7 @@ int main(void) {
                 "    gyro_bias = [%.4f, %.4f, %.4f]\n"
                 "    g = %.4f\n"
                 "    RBF = %d\n"
+                "    V = %f;\n "
                 "    t_last = %llu ns\n",
                 (double)k.position[0],
                 (double)k.position[1],
@@ -348,6 +352,7 @@ int main(void) {
                 (double)k.gyroscope_bias[2],
                 (double)k.gravity,
                 (bool)rbf_is_removed(),
+                (double)battery_read_voltage(),
                 (unsigned long long)k.last_measurement_timestamp_ns
             );
             loops = 0;

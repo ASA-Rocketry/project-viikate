@@ -1,6 +1,7 @@
 #include "sensors.h"
 
 #include <stdalign.h>
+#include <zephyr/drivers/adc.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/sensor.h>
@@ -20,6 +21,9 @@
 #define RBF_TASK_PERIOD_MS 25
 #define RBF_SWITCH_SAMPLES \
     50  // Similar consequent samples required. Avoid switch bounce.
+
+#define BATTERY_DIVIDER_RATIO \
+    ((56000.0f + 33000.0f) / 33000.0f)  // Ohms. (R12 + R13) / R13
 
 K_MSGQ_DEFINE(
     imu_msgq,
@@ -264,3 +268,54 @@ K_THREAD_DEFINE(
     0,
     0
 );
+
+static const struct adc_dt_spec battery_adc =
+    ADC_DT_SPEC_GET(DT_NODELABEL(battery_voltage));
+
+int battery_init(void) {
+    int ret;
+
+    if (!adc_is_ready_dt(&battery_adc)) {
+        printk("Battery ADC is not ready\n");
+        return -1;
+    }
+
+    ret = adc_channel_setup_dt(&battery_adc);
+    if (ret != 0) {
+        printk("Battery ADC channel setup failed: %d\n", ret);
+        return ret;
+    }
+
+    printk("Battery ADC initialized successfully\n");
+    return 0;
+}
+
+// ADC pin voltage in volts
+float battery_read_voltage(void) {
+    int16_t raw;
+    int32_t millivolts;
+    int ret;
+
+    struct adc_sequence sequence = {
+        .buffer = &raw,
+        .buffer_size = sizeof(raw),
+    };
+
+    ret = adc_sequence_init_dt(&battery_adc, &sequence);
+    if (ret != 0) {
+        return 0;
+    }
+
+    ret = adc_read(battery_adc.dev, &sequence);
+    if (ret != 0) {
+        return 0;
+    }
+
+    millivolts = raw;
+    ret = adc_raw_to_millivolts_dt(&battery_adc, &millivolts);
+    if (ret != 0) {
+        return 0;
+    }
+
+    return millivolts * 1e-3f * BATTERY_DIVIDER_RATIO;
+}
