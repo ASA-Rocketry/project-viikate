@@ -17,11 +17,11 @@ typedef struct {
     FLIGHTSTATE previous_state;
     FLIGHTSTATE current_state;
     float pad_altitude;  // m
-    int64_t checklist_time;  // ms
-    int64_t liftoff_time;  // ms
+    int64_t checklist_time;  // ns
+    int64_t liftoff_time;  // ns
     int64_t fault_activation_time;
     float landing_reference_altitude;  // m
-    int64_t landing_stable_since;  // ....
+    int64_t landing_stable_since;  // ns
     bool launch_timer_running;
 
 } state_machine;

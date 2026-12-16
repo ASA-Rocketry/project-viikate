@@ -29,8 +29,6 @@
 #define TASK_BAROMETER_READ_STACK_SIZE 4096
 #define TASK_BAROMETER_READ_PRIORITY 1
 #define AVG_COUNT 256
-#define DEG_TO_RAD 0.01745329f
-#define RAD_TO_DEG 57.2957795f
 
 static const struct device *imu = DEVICE_DT_GET(IMU_NODE);
 static const struct device *barometer = DEVICE_DT_GET(BAROMETER_NODE);

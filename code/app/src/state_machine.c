@@ -163,7 +163,7 @@ static bool launch_check(const kalman_filter_t *k, const imu_sample_t *is) {
     static int64_t start_time = 0;
 
     if ((k->position[2] > machine.pad_altitude + LAUNCH_ALT_THRESHOLD)
-        || fabsf(norm3(is->acceleration) - GRAVITY_NOMINAL)
+        && fabsf(norm3(is->acceleration) - GRAVITY_NOMINAL)
             > LAUNCH_ACCEL_THRESHOLD) {
         if (!machine.launch_timer_running) {
             machine.launch_timer_running = true;
@@ -239,8 +239,8 @@ static bool recovery_check(const kalman_filter_t *k) {
         return false;
     }
     return (
-        (now_ns - start_time) * 1e-9f >= 1.0f
-    );  // Recovery activates when conditions apply for 1 second
+        (now_ns - start_time) >= 1000000000LL
+    );  // Recovery activates when conditions apply for 1 second (10^9 ns)
 }
 
 static bool landing_check(const kalman_filter_t *k) {
@@ -278,7 +278,8 @@ static void entry_action(
         case Launch:
             if (machine.liftoff_time == 0) {
                 machine.liftoff_time = now_ns
-                    - (int64_t)(LAUNCH_CONFIRM_TIME);  // Subtract launch check confirmation time TODO: THIS IS NOT CORRECT SINCE LAUNCH_CONFIRM TIME IS NOT IN NANOSECONDS
+                    - (int64_t)(LAUNCH_CONFIRM_TIME
+                                * 1e+9f);  // Subtract launch check confirmation time
             }
             break;
         case Guidance:
@@ -312,9 +313,8 @@ FLIGHTSTATE state_machine_update(
     bool controls_checked
 ) {
     const int64_t now_ns = k_ticks_to_ns_floor64(k_uptime_ticks());
-    const float flight_time = machine.liftoff_time == 0
-        ? 0.0f
-        : (float)(now_ns - machine.liftoff_time) * 1e-9f;
+    const int64_t flight_time_ns =
+        machine.liftoff_time == 0 ? 0 : now_ns - machine.liftoff_time;
 
     FLIGHTSTATE temp_state = machine.current_state;
     switch (machine.current_state) {
@@ -333,7 +333,8 @@ FLIGHTSTATE state_machine_update(
                     } else if (r.state != Boot && r.state != Abort
                                && r.state
                                    != Landing) {  // Inflight boot. Previous state is returned and fault activated.
-                        int64_t liftoff = now_ns - (r.flight_time_s * 1e9f);
+                        int64_t liftoff =
+                            now_ns - (int64_t)llrintf(r.flight_time_s * 1e9f);
                         machine.liftoff_time = (liftoff == 0) ? 1 : liftoff;
                         machine.pad_altitude = r.pad_altitude;
                         machine.previous_state = r.state;
@@ -383,11 +384,11 @@ FLIGHTSTATE state_machine_update(
         case Landing:
             break;
         case Fault:  // Vehicle is made safe. Never return to guidance in flight when a fault is detected!
-            if (flight_time == 0.0f
+            if (flight_time_ns == 0
                 && fabsf(norm3(is->acceleration) - GRAVITY_NOMINAL)
                     < LAUNCH_ACCEL_THRESHOLD) {
                 machine.current_state = Abort;
-            } else if (flight_time != 0.0f && recovery_check(k)) {
+            } else if (flight_time_ns != 0 && recovery_check(k)) {
                 machine.current_state = Recovery;
             }  // Only activate recovery when speed allows
             break;
@@ -402,9 +403,10 @@ FLIGHTSTATE state_machine_update(
     if (machine.current_state == Launch || machine.current_state == Guidance
         || machine.current_state == Recovery
         || machine.current_state == Fault) {
-        if (flight_time >= MAX_FLIGHT_TIME) {
+        if (flight_time_ns >= (int64_t)(MAX_FLIGHT_TIME * 1e9f)) {
             machine.current_state = Landing;
-        } else if (flight_time >= RECOVERY_DEPLOYMENT_TIME) {
+        } else if (flight_time_ns
+                   >= (int64_t)(RECOVERY_DEPLOYMENT_TIME * 1e9f)) {
             machine.current_state = Recovery;
         }
     }
