@@ -9,6 +9,7 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/time_units.h>
 
+#include "buzzer.h"
 #include "dsp/controller_functions.h"
 #include "dsp/filtering_functions.h"
 #include "guidance/filters.h"
@@ -46,11 +47,6 @@ enum servo_check_phase {
 
 static enum servo_check_phase sc_phase = SC_IDLE;
 static int64_t sc_deadline_ms;
-
-//enum direction {
-//  DOWN,
-// UP,
-//};
 
 K_THREAD_DEFINE(
     task_barometer_read_thread_id,
@@ -157,6 +153,7 @@ int main(void) {
     log_info("imu...", device_is_ready(imu) ? "ok" : "failed");
     rbf_init();
     battery_init();
+    buzzer_play_startup();
 
     imu_sample_t imu_sample;
     barometer_sample_t baro_sample;
@@ -232,20 +229,20 @@ int main(void) {
 
         switch (state_machine_update(&k, &imu_sample, controls_checked)) {
             case Boot:
-                // TODO: Beep every 10 seconds
+                buzzer_start_periodic(20, 2000);  // 20 sec interval, 2 sec beep
                 break;
             case Safe:
                 if (!controls_checked && rbf_is_removed()) {
                     controls_checked = control_check_step();
                 }
-                // TODO: Beep every 5 seconds
+                buzzer_start_periodic(5, 1000);  // 5 sec interval, 1 sec beep
                 break;
             case Pad:
-                // TODO: Beep every second
+                buzzer_start_periodic(1, 250);  // 1 sec interval, 250 ms beep
                 break;
 
             case Launch:
-                // TODO: Makes sure beeping stops
+                buzzer_stop_periodic();
                 break;
 
             case Guidance:
@@ -275,7 +272,7 @@ int main(void) {
                 break;
 
             case Abort:
-                // TODO: Constant beep
+                buzzer_start_periodic(1, 1000);
                 break;
 
             default:
@@ -316,10 +313,10 @@ int main(void) {
                 k.accelerometer_bias,
                 "gyro_bias",
                 k.gyroscope_bias
-                (double)((float)time * 1e-9f),
-                (double)((float)time * 1e-9f / (float)(loops > 0 ? loops : 1))
             );
-            printk(
+            // (double)((float)time * 1e-9f),
+            //(double)((float)time * 1e-9f / (float)(loops > 0 ? loops : 1))
+            /*printk(
                 "STATE:\n"
                 "    pos = [%.3f, %.3f, %.3f]\n"
                 "    vel = [%.3f, %.3f, %.3f]\n"
@@ -354,7 +351,7 @@ int main(void) {
                 (bool)rbf_is_removed(),
                 (double)battery_read_voltage(),
                 (unsigned long long)k.last_measurement_timestamp_ns
-            );
+            );*/
             loops = 0;
         } /* Print state every 500 iterations (~500 ms at 1 kHz) */
 

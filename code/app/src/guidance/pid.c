@@ -1,8 +1,9 @@
 #include "guidance/pid.h"
 
-#include "logger.h"
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
+
+#include "logger.h"
 
 static const servo_t servo0 = DT_SERVO_GET(DT_NODELABEL(servo0));
 static const servo_t servo1 = DT_SERVO_GET(DT_NODELABEL(servo1));

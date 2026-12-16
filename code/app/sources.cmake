@@ -11,6 +11,9 @@ target_sources(app PRIVATE
     ${VIIKATE_APP_DIR}/src/guidance/kalman.c
     ${VIIKATE_APP_DIR}/src/guidance/filters.c
     ${VIIKATE_APP_DIR}/src/guidance/pid.c
+    ${VIIKATE_APP_DIR}/src/state_machine.c
+    ${VIIKATE_APP_DIR}/src/persistent_memory.c
+    ${VIIKATE_APP_DIR}/src/buzzer.c
 )
 
 # Reboot into the Teensy bootloader at 134 baud. Teensy only: native_sim (SIL)
