@@ -5,6 +5,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/sensor.h>
+#include <zephyr/sys/atomic.h>
 
 #include "logger.h"
 #include "math/linmath.h"
@@ -22,8 +23,12 @@
 #define RBF_SWITCH_SAMPLES \
     50  // Similar consequent samples required. Avoid switch bounce.
 
+#define TASK_BATTERY_STACK_SIZE 1024
+#define BATTERY_TASK_PERIOD_MS 1000
 #define BATTERY_DIVIDER_RATIO \
     ((56000.0f + 33000.0f) / 33000.0f)  // Ohms. (R12 + R13) / R13
+
+#define TASK_BATTERY_PRIORITY (K_LOWEST_APPLICATION_THREAD_PRIO - 1)
 
 K_MSGQ_DEFINE(
     imu_msgq,
@@ -272,26 +277,11 @@ K_THREAD_DEFINE(
 static const struct adc_dt_spec battery_adc =
     ADC_DT_SPEC_GET(DT_NODELABEL(battery_voltage));
 
-int battery_init(void) {
-    int ret;
+static atomic_t battery_voltage_mv = ATOMIC_INIT(0);
+static atomic_t battery_sample_time_ms = ATOMIC_INIT(0);
 
-    if (!adc_is_ready_dt(&battery_adc)) {
-        printk("Battery ADC is not ready\n");
-        return -1;
-    }
-
-    ret = adc_channel_setup_dt(&battery_adc);
-    if (ret != 0) {
-        printk("Battery ADC channel setup failed: %d\n", ret);
-        return ret;
-    }
-
-    printk("Battery ADC initialized successfully\n");
-    return 0;
-}
-
-// ADC pin voltage in volts
-float battery_read_voltage(void) {
+// ADC pin voltage in millivolts after the divider. Failures indicate 0V.
+static int32_t battery_sample_millivolts(void) {
     int16_t raw;
     int32_t millivolts;
     int ret;
@@ -317,5 +307,57 @@ float battery_read_voltage(void) {
         return 0;
     }
 
-    return millivolts * 1e-3f * BATTERY_DIVIDER_RATIO;
+    return (int32_t)(millivolts * BATTERY_DIVIDER_RATIO);
+}
+
+static void task_battery(void *arg1, void *arg2, void *arg3) {
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+
+    while (1) {
+        atomic_set(&battery_voltage_mv, battery_sample_millivolts());
+        atomic_set(
+            &battery_sample_time_ms,
+            (atomic_val_t)(uint32_t)k_uptime_get()
+        );
+        k_msleep(BATTERY_TASK_PERIOD_MS);
+    }
+}
+
+K_THREAD_DEFINE(
+    task_battery_thread_id,
+    TASK_BATTERY_STACK_SIZE,
+    task_battery,
+    NULL,
+    NULL,
+    NULL,
+    TASK_BATTERY_PRIORITY,
+    0,
+    SYS_FOREVER_MS  // battery_init() starts this after ADC is ready.
+);
+
+int battery_init(void) {
+    int ret;
+
+    if (!adc_is_ready_dt(&battery_adc)) {
+        printk("Battery ADC is not ready\n");
+        return -1;
+    }
+
+    ret = adc_channel_setup_dt(&battery_adc);
+    if (ret != 0) {
+        printk("Battery ADC channel setup failed: %d\n", ret);
+        return ret;
+    }
+
+    k_thread_start(task_battery_thread_id);
+
+    printk("Battery ADC initialized successfully\n");
+    return 0;
+}
+
+// Last sampled battery voltage in volts
+float battery_read_voltage(void) {
+    return (float)atomic_get(&battery_voltage_mv) * 1e-3f;
 }

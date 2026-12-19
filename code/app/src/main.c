@@ -272,7 +272,7 @@ int main(void) {
                 break;
 
             case Abort:
-                buzzer_start_periodic(1, 1000);
+                buzzer_start_periodic(1, 1000);  // Constant beep
                 break;
 
             default:
@@ -314,44 +314,7 @@ int main(void) {
                 "gyro_bias",
                 k.gyroscope_bias
             );
-            // (double)((float)time * 1e-9f),
-            //(double)((float)time * 1e-9f / (float)(loops > 0 ? loops : 1))
-            /*printk(
-                "STATE:\n"
-                "    pos = [%.3f, %.3f, %.3f]\n"
-                "    vel = [%.3f, %.3f, %.3f]\n"
-                "    ori = [%.4f, %.4f, %.4f, %.4f]\n"
-                "    ang_vel = [%.4f, %.4f, %.4f]\n"
-                "    acc_bias = [%.4f, %.4f, %.4f]\n"
-                "    gyro_bias = [%.4f, %.4f, %.4f]\n"
-                "    g = %.4f\n"
-                "    RBF = %d\n"
-                "    V = %f;\n "
-                "    t_last = %llu ns\n",
-                (double)k.position[0],
-                (double)k.position[1],
-                (double)k.position[2],
-                (double)k.velocity[0],
-                (double)k.velocity[1],
-                (double)k.velocity[2],
-                (double)k.orientation[0],
-                (double)k.orientation[1],
-                (double)k.orientation[2],
-                (double)k.orientation[3],
-                (double)k.angular_velocity[0],
-                (double)k.angular_velocity[1],
-                (double)k.angular_velocity[2],
-                (double)k.accelerometer_bias[0],
-                (double)k.accelerometer_bias[1],
-                (double)k.accelerometer_bias[2],
-                (double)k.gyroscope_bias[0],
-                (double)k.gyroscope_bias[1],
-                (double)k.gyroscope_bias[2],
-                (double)k.gravity,
-                (bool)rbf_is_removed(),
-                (double)battery_read_voltage(),
-                (unsigned long long)k.last_measurement_timestamp_ns
-            );*/
+            log_info("battery_voltage", battery_read_voltage());
             loops = 0;
         } /* Print state every 500 iterations (~500 ms at 1 kHz) */
 
