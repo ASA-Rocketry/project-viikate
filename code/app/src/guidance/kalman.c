@@ -594,7 +594,7 @@ void ekf_update_mag(
     ekf_enforce_psd(s);
 }
 
-bool ekf_enforce_psd(kalman_filter_t *s) {  //TODO: Optimize for final version
+bool ekf_enforce_psd(kalman_filter_t *s) {
     // 1. Enforce exact symmetry
     for (int i = 0; i < EKF_STATE_DIM; i++) {
         for (int j = i + 1; j < EKF_STATE_DIM; j++) {
@@ -607,34 +607,42 @@ bool ekf_enforce_psd(kalman_filter_t *s) {  //TODO: Optimize for final version
     // 2. Square-root-free LDL^T check: P = L * D * L^T
     float L[EKF_STATE_DIM][EKF_STATE_DIM] = {0};
     float d[EKF_STATE_DIM] = {0};
+    float ld[EKF_STATE_DIM];
     bool is_psd = true;
 
     for (int i = 0; i < EKF_STATE_DIM; i++) {
         L[i][i] = 1.0f;
         float sum_d = 0.0f;
         for (int k = 0; k < i; k++) {
-            sum_d += L[i][k] * L[i][k] * d[k];
+            ld[k] = L[i][k] * d[k];
+            sum_d += L[i][k] * ld[k];
         }
         d[i] = s->P[i][i] - sum_d;
 
         if (!isfinite(d[i]) || d[i] <= 1e-9f) {
             is_psd = false;
             d[i] = 1e-6f;
-            s->P[i][i] = fmaxf(s->P[i][i], 1e-6f);
+            if (!isfinite(s->P[i][i]) || s->P[i][i] < 1e-6f) {
+                s->P[i][i] = 1e-6f;
+            }
             for (int j = 0; j < EKF_STATE_DIM; j++) {
                 if (j != i) {
                     s->P[i][j] = 0.0f;
                     s->P[j][i] = 0.0f;
                 }
+                if (j < i) {
+                    L[i][j] = 0.0f;
+                }
             }
+            continue;
         }
-
+        const float inv_d = 1.0f / d[i];
         for (int j = i + 1; j < EKF_STATE_DIM; j++) {
             float sum_l = 0.0f;
             for (int k = 0; k < i; k++) {
-                sum_l += L[j][k] * L[i][k] * d[k];
+                sum_l += L[j][k] * ld[k];
             }
-            L[j][i] = (s->P[j][i] - sum_l) / d[i];
+            L[j][i] = (s->P[j][i] - sum_l) * inv_d;
         }
     }
 
