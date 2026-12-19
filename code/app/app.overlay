@@ -35,6 +35,7 @@
 	aliases {
 		stream0 = &imu;
 		stream1 = &barometer;
+		gnss = &gnss;
 	};
 
     servo0: servo0 {
@@ -109,6 +110,21 @@
     barometer: bme280@76 {
         compatible = "bosch,bme280";
         reg = <0x76>;
+    };
+};
+
+/* GNSS module on LPUART5 (Teensy pins 34 RX, 35 TX). The SAM-M10Q uses the
+ * u-blox configuration interface, so use the F9P driver (CFG-VALSET) rather
+ * than the M8 driver's legacy CFG messages. The driver starts at the module's
+ * power-on baudrate and switches it to current-speed. */
+&lpuart5 {
+    status = "okay";
+    current-speed = <115200>;
+
+    gnss: gnss {
+        status = "okay";
+        compatible = "u-blox,f9p";
+        initial-baudrate = <9600>;
     };
 };
 

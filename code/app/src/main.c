@@ -9,6 +9,7 @@
 
 #include "dsp/controller_functions.h"
 #include "dsp/filtering_functions.h"
+#include "gnss.h"
 #include "guidance/filters.h"
 #include "guidance/kalman.h"
 #include "guidance/pid.h"
@@ -141,9 +142,12 @@ int main(void) {
     log_info("barometer...", device_is_ready(barometer) ? "ok" : "failed");
     imu_init(imu);
     log_info("imu...", device_is_ready(imu) ? "ok" : "failed");
+    int gnss_ret = gnss_init();
+    log_info("gnss...", gnss_ret == 0 ? "ok" : "failed");
 
     imu_sample_t imu_sample;
     barometer_sample_t baro_sample;
+    gnss_sample_t gnss_sample;
     int ret;
 
     assert(imu_filter != NULL);
@@ -211,7 +215,13 @@ int main(void) {
                == 0) {
             float altitude = (float)pressure_to_altitude(baro_sample.pressure)
                 - base_altitude;
-            k.position[1] = altitude;
+            // The EKF world frame is ENU, so altitude is the z axis.
+            k.position[2] = altitude;
+        }
+
+        /* GNSS fixes carry their local ENU position for the EKF. */
+        while ((ret = k_msgq_get(&gnss_msgq, &gnss_sample, K_NO_WAIT)) == 0) {
+            vec3_dup(k.position, gnss_sample.position_enu);
         }
 
         /* Print state every 500 iterations (~500 ms at 1 kHz) */
