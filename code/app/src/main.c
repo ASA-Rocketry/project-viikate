@@ -17,6 +17,7 @@
 #include "guidance/pid.h"
 #include "logger.h"
 #include "math/linmath.h"
+#include "math/transformations.h"
 #include "persistent_memory.h"
 #include "sensors.h"
 #include "servo.h"
@@ -27,8 +28,6 @@
 #define BATTERY_NODE DT_NODELABEL(battery_voltage)
 
 #define STEP PWM_USEC(10)
-#define TASK_BAROMETER_READ_STACK_SIZE 4096
-#define TASK_BAROMETER_READ_PRIORITY 1
 #define AVG_COUNT 256
 
 static const struct device *imu = DEVICE_DT_GET(IMU_NODE);
@@ -47,18 +46,6 @@ enum servo_check_phase {
 
 static enum servo_check_phase sc_phase = SC_IDLE;
 static int64_t sc_deadline_ms;
-
-K_THREAD_DEFINE(
-    task_barometer_read_thread_id,
-    TASK_BAROMETER_READ_STACK_SIZE,
-    task_barometer_read,
-    &barometer,
-    NULL,
-    NULL,
-    TASK_BAROMETER_READ_PRIORITY,
-    0,
-    0
-);
 
 static void servo_set_all(float angle) {
     servo_set_angle(servo0, angle);
@@ -98,49 +85,8 @@ static bool control_check_step(void) {
     return false;
 }
 
-double pressure_to_altitude(double pressure_pa) {
-    const double P0 = 101325.0;  // Sea level pressure (Pa)
-    const double T0 = 288.15;  // Sea level temperature (K)
-    const double L = 0.0065;  // Temperature lapse rate (K/m)
-    const double g = 9.80665;  // Gravity (m/s²)
-    const double R = 287.05;  // Specific gas constant (J/(kg·K))
-
-    // Barometric formula: h = (T0 / L) * (1 - (P / P0)^(R*L/g))
-    double exponent = (R * L) / g;
-    double altitude = (T0 / L) * (1.0 - pow(pressure_pa / P0, exponent));
-
-    return altitude;
-}
-
 void print_acceleration(const imu_sample_t *sample) {
     log_info("Acceleration [m/s2]", sample->acceleration);
-}
-
-void transform_coords(imu_sample_t *imu_sample) {
-    vec3 acc_old;
-    vec3 gyro_old;
-    vec3_dup(acc_old, imu_sample->acceleration);
-    vec3_dup(gyro_old, imu_sample->angular_rate);
-
-    imu_sample->acceleration[0] = -acc_old[2];
-    imu_sample->acceleration[1] = acc_old[1];
-    imu_sample->acceleration[2] = acc_old[0];
-
-    imu_sample->angular_rate[0] = -gyro_old[2];
-    imu_sample->angular_rate[1] = gyro_old[1];
-    imu_sample->angular_rate[2] = gyro_old[0];
-}
-
-LINMATH_H_FUNC float quat_get_roll(quat const q) {
-    float x = q[0];
-    float y = q[1];
-    float z = q[2];
-    float w = q[3];
-
-    float siny_cosp = 2.f * (w * z + x * y);
-    float cosy_cosp = 1.f - 2.f * (y * y + z * z);
-
-    return atan2f(siny_cosp, cosy_cosp);
 }
 
 int main(void) {
@@ -158,10 +104,6 @@ int main(void) {
     imu_sample_t imu_sample;
     barometer_sample_t baro_sample;
     int ret;
-
-    // assert(imu_filter != NULL);
-
-    float drift_last = 0.0f;
 
     vec3 avg_accel = {0}, avg_gyro = {0};
 

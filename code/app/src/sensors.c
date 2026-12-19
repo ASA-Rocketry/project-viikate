@@ -3,7 +3,6 @@
 #include <stdalign.h>
 #include <zephyr/drivers/adc.h>
 #include <zephyr/drivers/gpio.h>
-#include <zephyr/drivers/pinctrl.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/sys/atomic.h>
 
@@ -13,12 +12,13 @@
 #include "zephyr/kernel.h"
 
 #define IMU_QUEUE_SIZE 64
+
+#define TASK_BAROMETER_READ_STACK_SIZE 4096
 #define BAROMETER_QUEUE_SIZE 16
 #define BAROMETER_TASK_FREQUENCY_HZ 10
 #define BAROMETER_TASK_PERIOD (1000 / BAROMETER_TASK_FREQUENCY_HZ)
 
 #define TASK_RBF_STACK_SIZE 1024
-#define TASK_RBF_PRIORITY 3
 #define RBF_TASK_PERIOD_MS 25
 #define RBF_SWITCH_SAMPLES \
     50  // Similar consequent samples required. Avoid switch bounce.
@@ -28,7 +28,12 @@
 #define BATTERY_DIVIDER_RATIO \
     ((56000.0f + 33000.0f) / 33000.0f)  // Ohms. (R12 + R13) / R13
 
-#define TASK_BATTERY_PRIORITY (K_LOWEST_APPLICATION_THREAD_PRIO - 1)
+#define TASK_BAROMETER_READ_PRIORITY 1
+#define TASK_RBF_PRIORITY 2
+#define TASK_BATTERY_PRIORITY 3
+
+#define BAROMETER_NODE DT_NODELABEL(barometer)
+static const struct device *barometer = DEVICE_DT_GET(BAROMETER_NODE);
 
 K_MSGQ_DEFINE(
     imu_msgq,
@@ -175,6 +180,18 @@ void task_barometer_read(void *arg1, void *arg2, void *arg3) {
         }
     }
 }
+
+K_THREAD_DEFINE(
+    task_barometer_read_thread_id,
+    TASK_BAROMETER_READ_STACK_SIZE,
+    task_barometer_read,
+    &barometer,
+    NULL,
+    NULL,
+    TASK_BAROMETER_READ_PRIORITY,
+    0,
+    0
+);
 
 int barometer_init(const struct device *barometer) {
     int ret;
@@ -341,19 +358,17 @@ int battery_init(void) {
     int ret;
 
     if (!adc_is_ready_dt(&battery_adc)) {
-        printk("Battery ADC is not ready\n");
         return -1;
     }
 
     ret = adc_channel_setup_dt(&battery_adc);
     if (ret != 0) {
-        printk("Battery ADC channel setup failed: %d\n", ret);
+        log_info("Battery ADC channel setup failed...", "%d\n", ret);
         return ret;
     }
 
     k_thread_start(task_battery_thread_id);
 
-    printk("Battery ADC initialized successfully\n");
     return 0;
 }
 

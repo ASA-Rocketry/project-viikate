@@ -523,6 +523,18 @@ v' = v + q.w * t + cross(q.xyz, t)
     vec3_add(r, r, u);
 }
 
+LINMATH_H_FUNC float quat_get_roll(quat const q) {
+    float x = q[0];
+    float y = q[1];
+    float z = q[2];
+    float w = q[3];
+
+    float siny_cosp = 2.f * (w * z + x * y);
+    float cosy_cosp = 1.f - 2.f * (y * y + z * z);
+
+    return atan2f(siny_cosp, cosy_cosp);
+}
+
 LINMATH_H_FUNC void mat4x4_from_quat(mat4x4 M, quat const q) {
     float a = q[3];
     float b = q[0];
