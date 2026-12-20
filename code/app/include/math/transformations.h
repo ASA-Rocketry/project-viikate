@@ -16,19 +16,18 @@ double pressure_to_altitude(double pressure_pa) {
     return altitude;
 }
 
-/* Transforms the IMU's coordinate frame to the vehicles coordinate frame*/
-// TODO: Figure out where this goes wrong
+/* Transforms the IMU's coordinate frame to the vehicles local coordinate frame*/
 void transform_coords(imu_sample_t *imu_sample) {
     vec3 acc_old;
     vec3 gyro_old;
     vec3_dup(acc_old, imu_sample->acceleration);
     vec3_dup(gyro_old, imu_sample->angular_rate);
 
-    imu_sample->acceleration[0] = -acc_old[2];
-    imu_sample->acceleration[1] = acc_old[1];
-    imu_sample->acceleration[2] = acc_old[0];
+    imu_sample->acceleration[0] = acc_old[2];  // xlocal = zimu
+    imu_sample->acceleration[1] = -acc_old[1];  // ylocal = -yimu
+    imu_sample->acceleration[2] = acc_old[0];  // zlocal = ximu
 
-    imu_sample->angular_rate[0] = -gyro_old[2];
-    imu_sample->angular_rate[1] = gyro_old[1];
-    imu_sample->angular_rate[2] = gyro_old[0];
+    imu_sample->angular_rate[0] = gyro_old[2];  // xlocal = zimu
+    imu_sample->angular_rate[1] = -gyro_old[1];  // ylocal = -yimu
+    imu_sample->angular_rate[2] = gyro_old[0];  // zlocal = ximu
 }
