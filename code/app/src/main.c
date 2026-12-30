@@ -116,13 +116,26 @@ void transform_coords(imu_sample_t *imu_sample) {
     vec3_dup(acc_old, imu_sample->acceleration);
     vec3_dup(gyro_old, imu_sample->angular_rate);
 
-    imu_sample->acceleration[0] = -acc_old[2];
-    imu_sample->acceleration[1] = acc_old[1];
+    /* IMU (X+ front, Y+ left, Z+ out of board) ->
+     * local (X+ out of board, Y+ right/starboard, Z+ up/bow); det = +1. */
+    imu_sample->acceleration[0] = acc_old[2];
+    imu_sample->acceleration[1] = -acc_old[1];
     imu_sample->acceleration[2] = acc_old[0];
 
-    imu_sample->angular_rate[0] = -gyro_old[2];
-    imu_sample->angular_rate[1] = gyro_old[1];
+    imu_sample->angular_rate[0] = gyro_old[2];
+    imu_sample->angular_rate[1] = -gyro_old[1];
     imu_sample->angular_rate[2] = gyro_old[0];
+}
+
+void transform_mag_coords(vec3 mag) {
+    vec3 mag_old;
+    vec3_dup(mag_old, mag);
+
+    /* Magnetometer (X+ right, Y+ front, Z+ into board; left-handed, det = -1)
+     * -> local (X+ out of board, Y+ right/starboard, Z+ up/bow). */
+    mag[0] = -mag_old[2];
+    mag[1] = mag_old[0];
+    mag[2] = mag_old[1];
 }
 
 LINMATH_H_FUNC float quat_get_roll(quat const q) {
@@ -210,7 +223,7 @@ int main(void) {
                == 0) {
             float altitude = (float)pressure_to_altitude(baro_sample.pressure)
                 - base_altitude;
-            k.position[1] = altitude;
+            k.position[2] = altitude;
         }
 
         /* Print state every 500 iterations (~500 ms at 1 kHz) */

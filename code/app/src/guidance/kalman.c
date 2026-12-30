@@ -4,10 +4,15 @@
 #include "sensors.h"
 
 void ekf_predict(kalman_filter_t *s, imu_sample_t sample) {
-    float dt = s->last_measurement_timestamp_ns != 0
-        ? (float)(sample.timestamp_ns - s->last_measurement_timestamp_ns)
-            * 1e-9f
-        : 0.001f;
+    float dt;
+    if (s->last_measurement_timestamp_ns == 0) {
+        dt = 0.001f;
+    } else if (sample.timestamp_ns <= s->last_measurement_timestamp_ns) {
+        return;
+    } else {
+        dt = (float)(sample.timestamp_ns - s->last_measurement_timestamp_ns)
+            * 1e-9f;
+    }
 
     vec3 a;
     vec3 w;
@@ -67,16 +72,33 @@ void ekf_predict(kalman_filter_t *s, imu_sample_t sample) {
          1.0f - 2.0f * (qx * qx + qy * qy)}
     };
 
-    // 2. Rotation Jacobian J_q = d(R(q)*a)/dq
+    // 2. Rotation Jacobian J_q = d(R(q / ||q||) * a)/dq projected onto the
+    //    tangent plane of S^3: J_q_norm = J_q_hom * (I - q * q^T), removing
+    //    the radial component J_q_hom * q = 2 * R(q) * a that quat_norm()
+    //    discards.
     const float u0 = qx * ax + qy * ay + qz * az;
     const float u1 = qw * ax - qz * ay + qy * az;
     const float u2 = qz * ax + qw * ay - qx * az;
     const float u3 = -qy * ax + qx * ay + qw * az;
 
+    const float ra[3] = {
+        R[0][0] * ax + R[0][1] * ay + R[0][2] * az,
+        R[1][0] * ax + R[1][1] * ay + R[1][2] * az,
+        R[2][0] * ax + R[2][1] * ay + R[2][2] * az,
+    };
     const float J_q[3][4] = {
-        {2.0f * u0, 2.0f * u3, -2.0f * u2, 2.0f * u1},
-        {-2.0f * u3, 2.0f * u0, 2.0f * u1, 2.0f * u2},
-        {2.0f * u2, -2.0f * u1, 2.0f * u0, 2.0f * u3}
+        {2.0f * (u0 - ra[0] * qx),
+         2.0f * (u3 - ra[0] * qy),
+         2.0f * (-u2 - ra[0] * qz),
+         2.0f * (u1 - ra[0] * qw)},
+        {2.0f * (-u3 - ra[1] * qx),
+         2.0f * (u0 - ra[1] * qy),
+         2.0f * (u1 - ra[1] * qz),
+         2.0f * (u2 - ra[1] * qw)},
+        {2.0f * (u2 - ra[2] * qx),
+         2.0f * (-u1 - ra[2] * qy),
+         2.0f * (u0 - ra[2] * qz),
+         2.0f * (u3 - ra[2] * qw)}
     };
 
     // 3. Quaternion kinematics sub-matrices F_qq and Xi(q)
@@ -224,40 +246,41 @@ void ekf_predict(kalman_filter_t *s, imu_sample_t sample) {
         s->P[EKF_IDX_ACCEL_BIAS + i][EKF_IDX_ACCEL_BIAS + i] +=
             s->accel_bias_noise_var[i] * dt;
     }
+
+    // 8. Enforce symmetry to prevent float32 rounding drift
+    for (int r = 0; r < EKF_STATE_DIM; r++) {
+        for (int c = r + 1; c < EKF_STATE_DIM; c++) {
+            float avg = 0.5f * (s->P[r][c] + s->P[c][r]);
+            s->P[r][c] = avg;
+            s->P[c][r] = avg;
+        }
+    }
 }
 
 static inline void quat_from_gravity(quat q, const vec3 accel) {
-    vec3 g_norm;
     float norm =
         sqrtf(accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2]);
     if (norm < 1e-5f) {
         quat_identity(q);
         return;
     }
-    g_norm[0] = accel[0] / norm;
-    g_norm[1] = accel[1] / norm;
-    g_norm[2] = accel[2] / norm;
+    const float ux = accel[0] / norm;
+    const float uy = accel[1] / norm;
+    const float uz = accel[2] / norm;
 
-    // Pitch/Roll from accelerometer
-    float pitch = atanf(
-        -g_norm[0] / sqrtf(g_norm[1] * g_norm[1] + g_norm[2] * g_norm[2])
-    );
-    float roll = atanf(g_norm[1] / g_norm[2]);
-    float yaw = 0.0f;  // no magnetic reference
-
-    float cr = cosf(roll * 0.5f);
-    float sr = sinf(roll * 0.5f);
-    float cp = cosf(pitch * 0.5f);
-    float sp = sinf(pitch * 0.5f);
-    float cy = cosf(yaw * 0.5f);
-    float sy = sinf(yaw * 0.5f);
-
-    // Quaternion in [x, y, z, w] order
-    q[0] = sr * cp * cy - cr * sp * sy;
-    q[1] = cr * sp * cy + sr * cp * sy;
-    q[2] = cr * cp * sy - sr * sp * cy;
-    q[3] = cr * cp * cy + sr * sp * sy;
-
+    // Shortest-arc rotation mapping measured up (u) in local frame to
+    // global up (0, 0, 1): cross = (uy, -ux, 0), dot = uz.
+    if (uz < -1.0f + 1e-6f) {
+        q[0] = 1.0f;
+        q[1] = 0.0f;
+        q[2] = 0.0f;
+        q[3] = 0.0f;
+        return;
+    }
+    q[0] = uy;
+    q[1] = -ux;
+    q[2] = 0.0f;
+    q[3] = 1.0f + uz;
     quat_norm(q, q);
 }
 
@@ -265,30 +288,50 @@ kalman_filter_t kalman_init(const vec3 g) {
     kalman_filter_t k = {0};
     quat_from_gravity(k.orientation, g);
     k.gravity = vec3_len(g);
-    // TODO: Check if the bias variances are reasonable from the IMU datasheet
-    // Initialize State Covariance P_0 as a diagonal matrix:
-    //(Uncertainty at the launchpad)
+    // Initial state covariance P_0 on the launchpad, assuming the 256-sample
+    // pad calibration and gravity alignment in main.c (with margin over the
+    // ISM330DHCX noise floor).
     for (int i = 0; i < 3; i++) {
         k.P[EKF_IDX_POS + i][EKF_IDX_POS + i] =
             1.0f;  // Position variance (1 m^2)
         k.P[EKF_IDX_VEL + i][EKF_IDX_VEL + i] =
             0.1f;  // Velocity variance (0.1 (m/s)^2)
+        // Calibrated residual bias (noise floor after 256-sample avg:
+        // ~2.5e-8 (rad/s)^2 gyro, ~1.1e-6 (m/s^2)^2 accel).
+        // Uncalibrated factory zero-offset values (if skipping pad cal):
+        //   gyro bias:  1e-4f  (DS13012 typ +-1 dps -> 3.0e-4 (rad/s)^2)
+        //   accel bias: 1e-2f  (DS13012 typ +-10 mg -> 9.6e-3 (m/s^2)^2)
         k.P[EKF_IDX_GYRO_BIAS + i][EKF_IDX_GYRO_BIAS + i] =
-            1e-4f;  // Gyro bias variance
+            1e-6f;  // Calibrated gyro bias variance (sigma = 0.001 rad/s)
         k.P[EKF_IDX_ACCEL_BIAS + i][EKF_IDX_ACCEL_BIAS + i] =
-            1e-2f;  // Accel bias variance
+            1e-4f;  // Calibrated accel bias variance (sigma = 0.01 m/s^2)
     }
+    // Project initial quaternion covariance onto the tangent plane of S^3
+    // so there is zero spurious radial (norm) variance.
+    // ~1.0 deg pad alignment uncertainty (delta_q ~= theta / 2).
+    // Previous uncalibrated placeholder: 1e-2f (~11.5 deg).
+    const float q_var = 7.6e-5f;  // Attitude quaternion variance (~1 deg)
     for (int i = 0; i < 4; i++) {
-        k.P[EKF_IDX_QUAT + i][EKF_IDX_QUAT + i] =
-            1e-2f;  // Attitude quaternion variance
+        for (int j = 0; j < 4; j++) {
+            float delta = (i == j) ? 1.0f : 0.0f;
+            k.P[EKF_IDX_QUAT + i][EKF_IDX_QUAT + j] =
+                q_var * (delta - k.orientation[i] * k.orientation[j]);
+        }
     }
 
-    // Initialize nominal IMU process noise variances (M and Q_bias)
+    // ISM330DHCX (DS13012) high-performance mode process noise variances at
+    // ODR = 1666 Hz (Nyquist bandwidth = 833 Hz), using conservative max
+    // noise-density specs (100 ug/sqrt(Hz) accel, 8 mdps/sqrt(Hz) gyro) and
+    // thermal drift at 1 C/s (0.1 mg/C accel, 0.005 dps/C gyro).
+    // These are quiet benchtop values; motor vibration may require margin.
+    // Previous uncalibrated placeholders:
+    //   accel_noise_var = 0.25f, gyro_noise_var = 1e-3f,
+    //   gyro_bias_noise_var = 1e-6f, accel_bias_noise_var = 1e-4f.
     for (int i = 0; i < 3; i++) {
-        k.accel_noise_var[i] = 0.25f;  // (0.5 m/s^2)^2
-        k.gyro_noise_var[i] = 1e-3f;  // (~0.03 rad/s)^2
-        k.gyro_bias_noise_var[i] = 1e-6f;  // Gyro bias random walk
-        k.accel_bias_noise_var[i] = 1e-4f;  // Accel bias random walk
+        k.accel_noise_var[i] = 8.0e-4f;  // (0.028 m/s^2)^2; typ 60 ug -> 2.88e-4
+        k.gyro_noise_var[i] = 1.6e-5f;  // (0.004 rad/s)^2; typ 5 mdps -> 6.34e-6
+        k.gyro_bias_noise_var[i] = 7.6e-9f;  // (0.005 dps/C)^2 at 1 C/s
+        k.accel_bias_noise_var[i] = 9.6e-7f;  // (0.1 mg/C)^2 at 1 C/s
     }
     return k;
 }

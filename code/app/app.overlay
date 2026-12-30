@@ -71,7 +71,7 @@
         accel-odr = <ISM330DHCX_DT_ODR_1666Hz>;
         gyro-odr  = <ISM330DHCX_DT_ODR_1666Hz>;
 
-        accel-range = <8>;      /* ±8 g */
+        accel-range = <16>;     /* ±16 g (boost exceeds ±8 g) */
         gyro-range  = <2000>;   /* ±2000 dps */
     };
 };
