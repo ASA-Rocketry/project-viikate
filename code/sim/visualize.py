@@ -12,7 +12,7 @@ Or visualize a run saved earlier:
         --csv flight.csv
     python3 code/sim/visualize.py --input flight.csv
 
-The 3D view uses a launch-fixed North/East/Up frame. The rocket is drawn
+The 3D view uses a launch-fixed East/North/Up frame. The rocket is drawn
 with its true attitude from the logged quaternion, but its size is
 exaggerated when the trajectory is large, so it stays visible. The state
 plots show altitude, downrange, speed, attitude and fin angles.
@@ -27,7 +27,10 @@ instead of opening a window:
 import argparse
 import csv
 import math
+import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -70,8 +73,14 @@ REQUIRED_COLUMNS = (
     *(f"fin{i}_deg" for i in range(4)),
 )
 
-# The plots use North/East/Up. The log's position is NED.
-NED_TO_PLOT = np.diag([1.0, 1.0, -1.0])
+# The plots use right-handed East/North/Up (det = +1). The log is NED.
+NED_TO_PLOT = np.array(
+    [
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+    ]
+)
 FIN_COLORS = ("tab:blue", "tab:orange", "tab:green", "tab:red")
 ATTITUDE_COLORS = {
     "roll": "tab:blue",
@@ -359,44 +368,44 @@ def setup_scene(ax, data, geometry):
     up = data["up"]
     length = geometry["length_m"]
     span = max(
-        float(np.ptp(north)),
         float(np.ptp(east)),
+        float(np.ptp(north)),
         float(np.ptp(up)),
         2.0 * length,
     )
     scale = max(1.0, 0.04 * span / length)
 
     minimum = max(2.0 * length, 1.0)
-    nlim = padded_range(north, minimum)
     elim = padded_range(east, minimum)
+    nlim = padded_range(north, minimum)
     ulim = padded_range(up, minimum)
-    ax.set_xlim(nlim)
-    ax.set_ylim(elim)
+    ax.set_xlim(elim)
+    ax.set_ylim(nlim)
     ax.set_zlim(ulim)
     ax.set_box_aspect(
-        (nlim[1] - nlim[0], elim[1] - elim[0], ulim[1] - ulim[0])
+        (elim[1] - elim[0], nlim[1] - nlim[0], ulim[1] - ulim[0])
     )
 
     # Ground plane and a sparse grid so motion is readable.
-    corners_n = np.array([[nlim[0], nlim[1]], [nlim[0], nlim[1]]])
-    corners_e = np.array([[elim[0], elim[0]], [elim[1], elim[1]]])
+    corners_e = np.array([[elim[0], elim[1]], [elim[0], elim[1]]])
+    corners_n = np.array([[nlim[0], nlim[0]], [nlim[1], nlim[1]]])
     ax.plot_surface(
-        corners_n,
         corners_e,
-        np.zeros_like(corners_n),
+        corners_n,
+        np.zeros_like(corners_e),
         color="0.55",
         alpha=0.10,
         linewidth=0,
         shade=False,
     )
-    for value in np.linspace(nlim[0], nlim[1], 5):
-        ax.plot(
-            [value, value], elim, [0.0, 0.0],
-            color="0.65", lw=0.5, alpha=0.5
-        )
     for value in np.linspace(elim[0], elim[1], 5):
         ax.plot(
-            nlim, [value, value], [0.0, 0.0],
+            [value, value], nlim, [0.0, 0.0],
+            color="0.65", lw=0.5, alpha=0.5
+        )
+    for value in np.linspace(nlim[0], nlim[1], 5):
+        ax.plot(
+            elim, [value, value], [0.0, 0.0],
             color="0.65", lw=0.5, alpha=0.5
         )
 
@@ -405,13 +414,13 @@ def setup_scene(ax, data, geometry):
         depthshade=False, zorder=8,
     )
     ax.plot(
-        north, east, up, color="0.55", lw=0.9, alpha=0.55, zorder=2,
+        east, north, up, color="0.55", lw=0.9, alpha=0.55, zorder=2,
     )
     trail, = ax.plot([], [], [], color="tab:red", lw=1.6, zorder=3)
     rocket = Rocket(ax, geometry)
 
-    ax.set_xlabel("North (m)")
-    ax.set_ylabel("East (m)")
+    ax.set_xlabel("East (m)")
+    ax.set_ylabel("North (m)")
     ax.set_zlabel("Up (m)")
     ax.view_init(elev=24, azim=-58)
     ax.grid(True, alpha=0.25)
@@ -426,13 +435,107 @@ def setup_scene(ax, data, geometry):
     return trail, rocket, scale
 
 
+def index_at_time(t, sim_time):
+    index = int(np.searchsorted(t, sim_time, side="right")) - 1
+    return int(np.clip(index, 0, len(t) - 1))
+
+
+def save_video(path, fps, width, height, n_frames, render_frame, ffmpeg=None):
+    suffix = path.suffix.lower()
+    if suffix == ".mp4":
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-s",
+            f"{width}x{height}",
+            "-pix_fmt",
+            "rgba",
+            "-r",
+            str(fps),
+            "-i",
+            "-",
+            "-an",
+            "-vf",
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(path),
+        ]
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        broken_pipe = False
+        try:
+            for frame in range(n_frames):
+                buf = render_frame(frame)
+                try:
+                    proc.stdin.write(buf)
+                except BrokenPipeError:
+                    broken_pipe = True
+                    break
+        finally:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass
+            stderr = proc.stderr.read().decode("utf-8", errors="replace")
+            if proc.stderr is not None:
+                proc.stderr.close()
+            returncode = proc.wait()
+        if returncode != 0 or broken_pipe:
+            detail = stderr.strip() or f"exit code {returncode}"
+            raise SystemExit(f"visualize.py: ffmpeg failed: {detail}")
+        return
+
+    from PIL import Image
+
+    frames = []
+    for frame in range(n_frames):
+        buf = render_frame(frame)
+        img = Image.frombuffer("RGBA", (width, height), buf, "raw", "RGBA", 0, 1)
+        frames.append(img.convert("RGB"))
+    if frames:
+        frames[0].save(
+            path,
+            save_all=True,
+            append_images=frames[1:],
+            duration=max(int(round(1000.0 / fps)), 1),
+            loop=0,
+        )
+
+
 def main(argv=None):
     args = parse_args(argv)
+    saving = args.save is not None
+    ffmpeg = None
 
-    if args.save is not None:
+    if saving:
         plt.switch_backend("Agg")
-        if args.save.suffix.lower() not in (".mp4", ".gif"):
+        suffix = args.save.suffix.lower()
+        if suffix not in (".mp4", ".gif"):
             raise SystemExit("--save must end in .mp4 or .gif")
+        if suffix == ".mp4":
+            ffmpeg = shutil.which("ffmpeg")
+            if ffmpeg is None:
+                raise SystemExit(
+                    "visualize.py: saving .mp4 requires ffmpeg; "
+                    "run inside `nix develop` or save as .gif"
+                )
     elif plt.get_backend().lower() == "agg":
         raise SystemExit(
             "visualize.py: no interactive display; use --save out.mp4"
@@ -471,7 +574,10 @@ def main(argv=None):
     dt = float(np.median(np.diff(t))) if n > 1 else 0.01
     dt = max(dt, 1e-6)
 
-    fig = plt.figure(figsize=(16, 9))
+    fig_kwargs = {"figsize": (16, 9)}
+    if saving:
+        fig_kwargs["dpi"] = args.dpi
+    fig = plt.figure(**fig_kwargs)
     gs = fig.add_gridspec(
         2,
         3,
@@ -488,6 +594,7 @@ def main(argv=None):
     ax_speed = fig.add_subplot(gs[0, 2], sharex=ax_alt)
     ax_att = fig.add_subplot(gs[1, 1], sharex=ax_alt)
     ax_fin = fig.add_subplot(gs[1, 2], sharex=ax_alt)
+    state_axes = (ax_alt, ax_speed, ax_att, ax_fin)
 
     trail, rocket, scale = setup_scene(ax3d, data, geometry)
     status = ax3d.text2D(
@@ -557,7 +664,7 @@ def main(argv=None):
     ax_fin.set_xlabel("time (s)")
 
     cursors = []
-    for ax in (ax_alt, ax_speed, ax_att, ax_fin):
+    for ax in state_axes:
         ax.set_xlim(tlim)
         ax.margins(x=0)
         ax.grid(True, alpha=0.3)
@@ -567,27 +674,61 @@ def main(argv=None):
 
     fig.suptitle(f"Viikate SIL — {label}", fontsize=13)
 
-    current = 0
-    frame_pos = 0.0
-    playing = True
-    updating_slider = False
-    saving = args.save is not None
+    ax_slider = fig.add_axes((0.19, 0.045, 0.60, 0.025))
+    slider = Slider(
+        ax_slider,
+        "Time (s)",
+        tlim[0],
+        tlim[1],
+        valinit=t[0],
+        valfmt="%.2f s",
+    )
+    ax_button = fig.add_axes((0.045, 0.032, 0.10, 0.045))
+    button = Button(ax_button, "Pause")
 
-    def show_index(index):
+    dynamic_3d = (trail, rocket.body, *rocket.canards, rocket.nose, status)
+    dynamic_artists = (*dynamic_3d, *cursors)
+    use_blit = saving or bool(fig.canvas.supports_blit)
+    if use_blit:
+        for artist in dynamic_artists:
+            artist.set_animated(True)
+        # Slider valtext extends outside ax_slider's patch, so keep the whole
+        # slider axes out of the cached background to avoid ghosted numbers.
+        ax_slider.set_animated(True)
+
+    current = 0
+    sim_time = float(t[0])
+    last_wall = time.monotonic()
+    playing = True
+    bg = None
+    capturing_bg = False
+
+    def set_slider_quiet(value):
+        prev_drawon = slider.drawon
+        prev_eventson = slider.eventson
+        slider.drawon = False
+        slider.eventson = False
+        try:
+            slider.set_val(value)
+        finally:
+            slider.drawon = prev_drawon
+            slider.eventson = prev_eventson
+
+    def update_artists(index):
         nonlocal current
         index = int(np.clip(index, 0, n - 1))
         current = index
         trail.set_data_3d(
-            data["north"][: index + 1],
             data["east"][: index + 1],
+            data["north"][: index + 1],
             data["up"][: index + 1],
         )
         rotation = NED_TO_PLOT @ quat_to_matrix(data["quat"][index])
         rocket.update(
             np.array(
                 [
-                    data["north"][index],
                     data["east"][index],
+                    data["north"][index],
                     data["up"][index],
                 ]
             ),
@@ -602,46 +743,86 @@ def main(argv=None):
             f"speed {data['speed'][index]:7.1f} m/s\n"
             f"v_up  {data['vel_up'][index]:7.1f} m/s"
         )
-        fig.canvas.draw_idle()
 
-    ax_slider = fig.add_axes((0.19, 0.045, 0.60, 0.025))
-    slider = Slider(
-        ax_slider,
-        "Time (s)",
-        tlim[0],
-        tlim[1],
-        valinit=t[0],
-        valfmt="%.2f s",
-    )
-    ax_button = fig.add_axes((0.045, 0.032, 0.10, 0.045))
-    button = Button(ax_button, "Pause")
+    def draw_dynamic(include_slider=False):
+        for artist in dynamic_3d:
+            ax3d.draw_artist(artist)
+        for ax, cursor in zip(state_axes, cursors):
+            ax.draw_artist(cursor)
+        if include_slider:
+            fig.draw_artist(ax_slider)
+
+    def show_index(index, include_slider=False):
+        update_artists(index)
+        if use_blit and bg is not None:
+            fig.canvas.restore_region(bg)
+            draw_dynamic(include_slider=include_slider)
+            if not saving:
+                fig.canvas.blit(fig.bbox)
+        else:
+            fig.canvas.draw_idle()
+
+    if saving:
+        update_artists(0)
+        fig.canvas.draw()
+        bg = fig.canvas.copy_from_bbox(fig.bbox)
+        width, height = fig.canvas.get_width_height()
+        duration = max(float(t[-1] - t[0]), 0.0)
+        n_display = max(1, int(math.ceil(duration * args.fps / args.speed)) + 1)
+
+        def render_frame(frame):
+            frame_t = min(t[0] + frame * args.speed / args.fps, t[-1])
+            index = index_at_time(t, frame_t)
+            set_slider_quiet(t[index])
+            show_index(index, include_slider=True)
+            return fig.canvas.buffer_rgba()
+
+        save_video(
+            args.save, args.fps, width, height, n_display, render_frame, ffmpeg
+        )
+        plt.close(fig)
+        return 0
+
+    def on_draw(event):
+        nonlocal bg, capturing_bg
+        if capturing_bg or not use_blit or event.canvas is not fig.canvas:
+            return
+        capturing_bg = True
+        try:
+            bg = fig.canvas.copy_from_bbox(fig.bbox)
+            draw_dynamic(include_slider=True)
+        finally:
+            capturing_bg = False
+
+    if use_blit:
+        fig.canvas.mpl_connect("draw_event", on_draw)
 
     def on_slider(value):
-        nonlocal frame_pos
-        index = int(np.searchsorted(t, value))
-        index = int(np.clip(index, 0, n - 1))
-        if not updating_slider:
-            frame_pos = float(index)
-        show_index(index)
+        nonlocal sim_time, last_wall
+        index = index_at_time(t, value)
+        sim_time = float(t[index])
+        last_wall = time.monotonic()
+        show_index(index, include_slider=True)
 
     slider.on_changed(on_slider)
 
     def toggle(_event=None):
-        nonlocal playing, frame_pos
+        nonlocal playing, sim_time, last_wall
         if playing:
             playing = False
             button.label.set_text("Play")
         else:
-            if frame_pos >= n - 1 - 0.5:
-                frame_pos = 0.0
+            if sim_time >= t[-1]:
+                sim_time = float(t[0])
             playing = True
+            last_wall = time.monotonic()
             button.label.set_text("Pause")
         fig.canvas.draw_idle()
 
     button.on_clicked(toggle)
 
     def on_key(event):
-        nonlocal frame_pos
+        nonlocal sim_time, last_wall
         if event.key == " ":
             toggle()
         elif event.key in ("left", "right"):
@@ -650,61 +831,51 @@ def main(argv=None):
             step = max(1, int(round(args.speed / (args.fps * dt))))
             delta = -step if event.key == "left" else step
             index = int(np.clip(current + delta, 0, n - 1))
-            frame_pos = float(index)
-            slider.set_val(t[index])
+            sim_time = float(t[index])
+            last_wall = time.monotonic()
+            set_slider_quiet(t[index])
+            show_index(index, include_slider=True)
         elif event.key == "home":
-            frame_pos = 0.0
-            slider.set_val(t[0])
+            sim_time = float(t[0])
+            last_wall = time.monotonic()
+            set_slider_quiet(t[0])
+            show_index(0, include_slider=True)
         elif event.key == "end":
-            frame_pos = float(n - 1)
-            slider.set_val(t[-1])
+            sim_time = float(t[-1])
+            last_wall = time.monotonic()
+            set_slider_quiet(t[-1])
+            show_index(n - 1, include_slider=True)
 
     fig.canvas.mpl_connect("key_press_event", on_key)
 
-    step = max(args.speed / (args.fps * dt), 0.01)
     interval = max(int(round(1000.0 / args.fps)), 1)
-    n_display = max(1, int(math.ceil((n - 1) / step)) + 1)
 
     def animate(_frame):
-        nonlocal frame_pos, playing, updating_slider
+        nonlocal sim_time, last_wall, playing
         if not playing:
-            return
-        frame_pos = min(frame_pos + step, n - 1)
-        index = int(round(frame_pos))
-        if frame_pos >= n - 1:
+            return ()
+        now = time.monotonic()
+        sim_time = min(sim_time + (now - last_wall) * args.speed, float(t[-1]))
+        last_wall = now
+        index = index_at_time(t, sim_time)
+        if sim_time >= t[-1]:
             playing = False
             button.label.set_text("Play")
-        if saving:
-            show_index(index)
-        else:
-            updating_slider = True
-            try:
-                slider.set_val(t[index])
-            finally:
-                updating_slider = False
+            fig.canvas.draw_idle()
+        set_slider_quiet(t[index])
+        show_index(index, include_slider=True)
         return ()
 
-    show_index(0)
-    if saving:
-        animation = FuncAnimation(
-            fig,
-            animate,
-            frames=n_display,
-            interval=interval,
-            blit=False,
-            cache_frame_data=False,
-        )
-        animation.save(args.save, fps=args.fps, dpi=args.dpi)
-        plt.close(fig)
-    else:
-        animation = FuncAnimation(
-            fig,
-            animate,
-            interval=interval,
-            blit=False,
-            cache_frame_data=False,
-        )
-        plt.show()
+    update_artists(0)
+    last_wall = time.monotonic()
+    animation = FuncAnimation(
+        fig,
+        animate,
+        interval=interval,
+        blit=False,
+        cache_frame_data=False,
+    )
+    plt.show()
     return 0
 
 

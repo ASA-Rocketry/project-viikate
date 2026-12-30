@@ -50,7 +50,7 @@ error.
 ## Running with visualization
 
 `visualize.py` accepts the same scenario options as `sil.py run`, so it can
-run the simulation itself. It shows a 3D North/East/Up trajectory with the
+run the simulation itself. It shows a 3D East/North/Up trajectory with the
 true attitude from the logged quaternion, plus time plots for altitude,
 downrange, speed, attitude and the four commanded/actual fin angles.
 
@@ -180,7 +180,7 @@ sf_x_mps2, sf_y_mps2, sf_z_mps2, pressure_pa
 ```
 
 Positions are NED relative to the pad; the quaternion is scalar-first. The
-visualizer converts NED down to Up for its 3D view.
+visualizer converts NED to East/North/Up for its 3D view.
 
 ## Known limitation: zero horizontal wind
 

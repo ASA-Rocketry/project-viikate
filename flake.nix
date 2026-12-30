@@ -159,6 +159,7 @@
           pkgs.python3
           pkgs.python3Packages.matplotlib
           pkgs.python3Packages.pyserial
+          pkgs.ffmpeg-headless
           devHooks.config.package
         ];
       in
